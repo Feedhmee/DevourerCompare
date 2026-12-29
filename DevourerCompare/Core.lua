@@ -8,6 +8,8 @@ local GROUPS = {
 local DIFFS = { { key = "bosses", label = "Mythic" }, { key = "heroic", label = "Heroic" }, { key = "keys", label = "Mythic+" } }
 local TREES = { ANN = "Annihilator", SCAR = "Void-Scarred", OTHER = "Unknown build" }
 local CORE_BUFFS = { ["Void Metamorphosis"] = true, ["Feast of Souls"] = true }
+-- These hit under another spell's name, so the logs show their casts without damage.
+local HITS_AS_OTHER = { ["Reaper's Toll"] = true, ["Predator's Wake"] = true, ["Pierce the Veil"] = true }
 local ROW, WIDTH = 20, 660
 local state = { diff = 1, boss = 1, kill = 1, group = 1, tab = "tips" }
 local frame, rows, Refresh = nil, {}, nil
@@ -345,7 +347,9 @@ local function BuildLines(mine, group, boss)
         Line("|cffffd100Ability|r", "|cffffd100You|r", "|cffffd100Top|r", "|cffffd100Used by|r")
         local function value(n) return math.max(group.ab[n] and group.ab[n][field] or 0, mine.ab[n] and mine.ab[n][field] or 0) end
         for _, name in ipairs(SortedNames(group.ab, mine.ab, value)) do
-            if value(name) > 0 then
+            local dealt = math.max(group.ab[name] and group.ab[name].d or 0, mine.ab[name] and mine.ab[name].d or 0)
+            -- Leaves out movement, defensives, potions and everything else that adds no real damage.
+            if value(name) > 0 and (dealt >= group.dps * 0.005 or HITS_AS_OTHER[name]) then
                 local g = group.ab[name] or { c = 0, d = 0, u = 0 }
                 local m = mine.ab[name] or { c = 0, d = 0 }
                 Line(name, string.format("|cff%s%s|r", Colored(m[field], g[field]), fmt(m[field])), fmt(g[field]), string.format("%.0f%%", g.u))
