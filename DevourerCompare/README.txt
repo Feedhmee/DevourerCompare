@@ -29,5 +29,7 @@ NOTES
 - Settings are in %LOCALAPPDATA%\DevourerCompare\config.json (created on the
   first run). Logs are in the DevourerCompare_Data addon. Updates keep both. To download only some bosses:
   "OnlyBosses": ["Nek'zali the Soulcoiler", "The Coiled Altar"]
+- Mythic is downloaded first, then Heroic. To download only Mythic, add or change
+  this line in config.json: "Difficulties": ["Mythic"],
 - After a big patch, WoW may call the addon out of date. Tick
   "Load out of date AddOns" in the AddOns list.

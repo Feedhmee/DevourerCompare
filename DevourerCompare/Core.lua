@@ -4,10 +4,11 @@ local GROUPS = {
     { key = "ALL", label = "Top logs" }, { key = "T10", label = "Top 10" },
     { key = "ANN", label = "Annihilator" }, { key = "SCAR", label = "Void-Scarred" },
 }
+local DIFFS = { { key = "bosses", label = "Mythic" }, { key = "heroic", label = "Heroic" } }
 local TREES = { ANN = "Annihilator", SCAR = "Void-Scarred", OTHER = "Unknown build" }
 local CORE_BUFFS = { ["Void Metamorphosis"] = true, ["Feast of Souls"] = true }
-local ROW, WIDTH = 20, 600
-local state = { boss = 1, kill = 1, group = 1, tab = "tips" }
+local ROW, WIDTH = 20, 660
+local state = { diff = 1, boss = 1, kill = 1, group = 1, tab = "tips" }
 local frame, rows, Refresh = nil, {}, nil
 
 local function Short(n)
@@ -27,10 +28,11 @@ local function IsDamagePotion(name)
     return name:find("Potion") and not name:find("Heal") and not name:find("Mana")
 end
 
+local function Bosses() return DevourerCompareData and DevourerCompareData[DIFFS[state.diff].key] or {} end
+
 local function Current()
-    local data = DevourerCompareData
-    if not data or not data.bosses or #data.bosses == 0 then return end
-    local boss = data.bosses[state.boss]
+    local data, boss = DevourerCompareData, Bosses()[state.boss]
+    if not boss then return end
     return data, boss, boss.mine[state.kill], boss.groups[GROUPS[state.group].key]
 end
 
@@ -114,7 +116,7 @@ local function GetRow(i)
     if rows[i] then return rows[i] end
     local r = CreateFrame("Frame", nil, frame.content)
     r:SetWidth(WIDTH)
-    local x = { 6, 300, 400, 500 }
+    local x = { 6, 330, 440, 550 }
     for c = 1, 4 do
         local fs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         fs:SetPoint("TOPLEFT", x[c], -3)
@@ -132,7 +134,7 @@ local function ShowLines(lines)
     local y = 0
     for i, line in ipairs(lines) do
         local r = GetRow(i)
-        r[1]:SetWidth(line[2] and 285 or WIDTH - 12)
+        r[1]:SetWidth(line[2] and 315 or WIDTH - 12)
         for c = 1, 4 do r[c]:SetText(line[c] or "") end
         local h = math.max(ROW, r[1]:GetStringHeight() + 8)
         r:SetHeight(h)
@@ -151,7 +153,7 @@ function Refresh()
     for _, menu in ipairs(frame.menus) do menu:GenerateMenu() end -- updates the shown choice
     if not data then
         frame.summary:SetText("")
-        ShowLines({ { "No data yet. Click Get new logs below." } })
+        ShowLines({ { "No " .. DIFFS[state.diff].label .. " data yet. Click Get new logs below." } })
         return
     end
     for key, b in pairs(frame.tabs) do b:SetEnabled(key ~= state.tab) end
@@ -173,13 +175,13 @@ end
 local function PickGroup()
     local _, boss, mine = Current()
     state.group = 1
+    if boss then state.bossId = boss.id end
     if not mine then return end
     for i, g in ipairs(GROUPS) do
         if g.key == mine.tree and boss.groups[g.key] and boss.groups[g.key].n >= 3 then state.group = i end
     end
 end
 
-local function Bosses() return DevourerCompareData and DevourerCompareData.bosses or {} end
 local function Kills() local b = Bosses()[state.boss]; return b and b.mine or {} end
 
 -- A labelled dropdown. items() returns the current list, label(item) its text.
@@ -216,11 +218,11 @@ local function BuildUpdatePanel()
     bg:SetColorTexture(0.06, 0.05, 0.08, 1)
     p.text = p:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     p.text:SetPoint("TOPLEFT", 16, -20)
-    p.text:SetWidth(590)
+    p.text:SetWidth(650)
     p.text:SetJustifyH("LEFT")
     p.text:SetSpacing(6)
     local box = CreateFrame("EditBox", nil, p, "InputBoxTemplate")
-    box:SetSize(584, 24)
+    box:SetSize(644, 24)
     box:SetPoint("TOPLEFT", 22, -160)
     box:SetAutoFocus(false)
     box:SetScript("OnEscapePressed", function() p:Hide() end)
@@ -250,7 +252,7 @@ end
 
 local function Build()
     frame = CreateFrame("Frame", "DevourerCompareFrame", UIParent, "BasicFrameTemplateWithInset")
-    frame:SetSize(660, 560)
+    frame:SetSize(720, 560)
     frame:SetPoint("CENTER")
     frame:SetFrameStrata("HIGH")
     frame:SetClampedToScreen(true)
@@ -271,11 +273,18 @@ local function Build()
     bg:SetColorTexture(0.06, 0.05, 0.08, 0.97)
 
     frame.menus = {}
-    Dropdown("Boss", 16, 210, "boss", "No data", Bosses, function(b) return b.name end,
+    Dropdown("Boss", 16, 200, "boss", "No data", Bosses, function(b) return b.name end,
         function() state.kill = 1; PickGroup() end)
-    Dropdown("Your kill", 236, 200, "kill", "No kills", Kills,
+    Dropdown("Difficulty", 222, 110, "diff", "", function() return DIFFS end, function(d) return d.label end, function()
+        -- Stay on the same boss when the other difficulty has it.
+        local id = state.bossId
+        state.boss, state.kill = 1, 1
+        for i, b in ipairs(Bosses()) do if b.id == id then state.boss = i end end
+        PickGroup()
+    end)
+    Dropdown("Your kill", 338, 180, "kill", "No kills", Kills,
         function(k) return string.format("%s  (%s)", k.date, Short(k.dps)) end, PickGroup)
-    Dropdown("Compare with", 446, 198, "group", "", function() return GROUPS end, function(g)
+    Dropdown("Compare with", 524, 178, "group", "", function() return GROUPS end, function(g)
         local b = Bosses()[state.boss]
         local set = b and b.groups[g.key]
         return string.format("%s  (%d)", g.label, set and set.n or 0)
@@ -283,15 +292,15 @@ local function Build()
 
     frame.summary = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     frame.summary:SetPoint("TOPLEFT", 18, -82)
-    frame.summary:SetWidth(624)
+    frame.summary:SetWidth(684)
     frame.summary:SetJustifyH("LEFT")
     frame.summary:SetSpacing(3)
 
     frame.tabs = {}
     for i, t in ipairs({ { "tips", "What to fix" }, { "damage", "Damage (DPS)" }, { "casts", "Casts per min" }, { "buffs", "Buff uptime" } }) do
         local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-        b:SetSize(150, 24)
-        b:SetPoint("TOPLEFT", 16 + (i - 1) * 157, -120)
+        b:SetSize(164, 24)
+        b:SetPoint("TOPLEFT", 16 + (i - 1) * 172, -120)
         b:SetText(t[2])
         b:SetScript("OnClick", function() state.tab = t[1]; frame.update:Hide(); Refresh() end)
         frame.tabs[t[1]] = b
