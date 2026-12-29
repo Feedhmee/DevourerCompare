@@ -147,15 +147,13 @@ local function ShowLines(lines)
 end
 
 function Refresh()
-    local data, boss, mine, group = Current()
+    local data, _, mine, group = Current()
+    for _, menu in ipairs(frame.menus) do menu:GenerateMenu() end -- updates the shown choice
     if not data then
         frame.summary:SetText("")
         ShowLines({ { "No data yet. Close this, run Update.bat in the addon's Updater folder, then type /reload." } })
         return
     end
-    frame.boss.text:SetText(boss.name)
-    frame.kill.text:SetText(mine and string.format("%s  (%s)", mine.date, Short(mine.dps)) or "No kills")
-    frame.group.text:SetText(GROUPS[state.group].label .. (group and "  (" .. group.n .. ")" or "  (0)"))
     for key, b in pairs(frame.tabs) do b:SetEnabled(key ~= state.tab) end
     if not mine or not group then
         frame.summary:SetText("")
@@ -180,32 +178,29 @@ local function PickGroup()
     end
 end
 
-local function Cycle(field, count, delta, after)
-    if count < 1 then return end
-    state[field] = (state[field] - 1 + delta) % count + 1
-    if after then after() end
-    Refresh()
-end
+local function Bosses() return DevourerCompareData and DevourerCompareData.bosses or {} end
+local function Kills() local b = Bosses()[state.boss]; return b and b.mine or {} end
 
-local function Selector(label, x, width, step)
-    local s = CreateFrame("Frame", nil, frame)
-    s:SetSize(width, 40)
-    s:SetPoint("TOPLEFT", x, -32)
-    local cap = s:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    cap:SetPoint("TOP")
-    cap:SetText(label)
-    for _, side in ipairs({ -1, 1 }) do
-        local b = CreateFrame("Button", nil, s, "UIPanelButtonTemplate")
-        b:SetSize(22, 22)
-        b:SetPoint(side < 0 and "BOTTOMLEFT" or "BOTTOMRIGHT")
-        b:SetText(side < 0 and "<" or ">")
-        b:SetScript("OnClick", function() step(side) end)
-    end
-    s.text = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    s.text:SetPoint("BOTTOMLEFT", 24, 5)
-    s.text:SetPoint("BOTTOMRIGHT", -24, 5)
-    s.text:SetWordWrap(false)
-    return s
+-- A labelled dropdown. items() returns the current list, label(item) its text.
+local function Dropdown(title, x, width, field, empty, items, label, after)
+    local cap = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    cap:SetPoint("TOPLEFT", x + 2, -32)
+    cap:SetText(title)
+    local d = CreateFrame("DropdownButton", nil, frame, "WowStyle1DropdownTemplate")
+    d:SetWidth(width)
+    d:SetPoint("TOPLEFT", x, -46)
+    d:SetDefaultText(empty)
+    d:SetupMenu(function(_, root)
+        root:SetScrollMode(400)
+        for i, item in ipairs(items()) do
+            root:CreateRadio(label(item), function(n) return state[field] == n end, function(n)
+                state[field] = n
+                if after then after() end
+                Refresh()
+            end, i)
+        end
+    end)
+    frame.menus[#frame.menus + 1] = d
 end
 
 local function Build()
@@ -224,11 +219,22 @@ local function Build()
     title:SetPoint("TOP", 0, -5)
     title:SetText("Devourer Compare")
 
-    local function Bosses() return DevourerCompareData and DevourerCompareData.bosses or {} end
-    local function Kills() local b = Bosses()[state.boss]; return b and #b.mine or 0 end
-    frame.boss = Selector("Boss", 16, 210, function(d) Cycle("boss", #Bosses(), d, function() state.kill = 1; PickGroup() end) end)
-    frame.kill = Selector("Your kill", 236, 200, function(d) Cycle("kill", Kills(), d, PickGroup) end)
-    frame.group = Selector("Compare with", 446, 198, function(d) Cycle("group", #GROUPS, d) end)
+    -- Solid backdrop, because some UI addons make window templates see-through.
+    local bg = frame:CreateTexture(nil, "BACKGROUND", nil, 7)
+    bg:SetPoint("TOPLEFT", 2, -2)
+    bg:SetPoint("BOTTOMRIGHT", -2, 2)
+    bg:SetColorTexture(0.06, 0.05, 0.08, 0.97)
+
+    frame.menus = {}
+    Dropdown("Boss", 16, 210, "boss", "No data", Bosses, function(b) return b.name end,
+        function() state.kill = 1; PickGroup() end)
+    Dropdown("Your kill", 236, 200, "kill", "No kills", Kills,
+        function(k) return string.format("%s  (%s)", k.date, Short(k.dps)) end, PickGroup)
+    Dropdown("Compare with", 446, 198, "group", "", function() return GROUPS end, function(g)
+        local b = Bosses()[state.boss]
+        local set = b and b.groups[g.key]
+        return string.format("%s  (%d)", g.label, set and set.n or 0)
+    end)
 
     frame.summary = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     frame.summary:SetPoint("TOPLEFT", 18, -82)
