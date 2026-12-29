@@ -284,12 +284,10 @@ function Read-Meta($Logs) {
     }
 }
 
-function Add-Meta($Logs, [bool]$Download) {
-    if ($Download) {
-        $todo = @($Logs | Where-Object { -not (Test-Path (Get-MetaPath $_)) })
-        Invoke-Batched @($todo | Where-Object { -not $_.sid }) 10 'Resolve-Actors'
-        Invoke-Batched @($todo | Where-Object { $_.sid }) 3 'Read-Meta'
-    }
+function Add-Meta($Logs) {
+    $todo = @($Logs | Where-Object { -not (Test-Path (Get-MetaPath $_)) })
+    Invoke-Batched @($todo | Where-Object { -not $_.sid }) 10 'Resolve-Actors'
+    Invoke-Batched @($todo | Where-Object { $_.sid }) 3 'Read-Meta'
     foreach ($l in $Logs) {
         $p = Get-MetaPath $l
         if (Test-Path $p) { $l.meta = ConvertFrom-BigJson ([IO.File]::ReadAllText($p, $Utf8)) }
@@ -312,9 +310,9 @@ function Invoke-Batched($Logs, [int]$Size, [string]$Step) {
 }
 
 # Logs saved before 1.7.1 hold the longer of the form and its soul counter. Devour is only cast in the form,
-# so with few Devours the saved uptime may be the counter's, and the log has to be read again.
+# so with fewer Devours than Consumes the saved uptime may be the counter's, and the log has to be read again.
 function Test-OldUptime($Stats) {
-    return -not $Stats.v -and $Stats.buff.'Void Metamorphosis' -and [double]$Stats.cast.Devour -lt 1.5 * [double]$Stats.cast.Consume
+    return -not $Stats.v -and $Stats.buff.'Void Metamorphosis' -and [double]$Stats.cast.Devour -lt 0.9 * [double]$Stats.cast.Consume
 }
 
 function Read-Saved($Log) {
@@ -524,9 +522,8 @@ function Update-Boss($Job, [int]$Round) {
             if ($tree -eq 'OTHER' -or $set.Count -lt 3) { $tree = 'ALL'; $set = @($top | Select-Object -First 5) }
             $metaSets[$tree] = $set
         }
-        # Until all logs of a boss are there, only what an earlier run saved is used.
         $need = @($newest) + @(foreach ($k in $metaSets.Keys) { $metaSets[$k] })
-        Add-Meta $need ($Round -eq 2 -or -not $Job.waiting)
+        Add-Meta $need
     }
 
     $groups = [ordered]@{ ALL = $top; T10 = @($top | Select-Object -First 10); ANN = $ann; SCAR = $scar }
@@ -558,6 +555,8 @@ try {
     $char = $base.characterData.character.name
     $script:Char = $char
     $script:BossIds = @($base.worldData.zone.encounters | ForEach-Object { $_.id })
+    $version = ([IO.File]::ReadAllLines((Join-Path (Split-Path $PSScriptRoot -Parent) 'DevourerCompare.toc')) -match '^## Version:') -replace '^## Version: *'
+    Write-Host "Devourer Compare $version" -ForegroundColor Cyan
     Write-Host "Comparing $char with the top $($Cfg.TopCount) $($Cfg.SpecName) logs of the last $($Cfg.Days) days" -ForegroundColor Cyan
     $only = @($Cfg.OnlyBosses | Where-Object { $_ })
     $want = @($Cfg.Difficulties | Where-Object { $_ })

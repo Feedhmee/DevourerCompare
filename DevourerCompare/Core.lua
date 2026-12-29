@@ -315,7 +315,7 @@ local function MetaPage(Line, boss, mine)
         return
     elseif not you or not top then
         Line("|cffffd100Nothing saved for this kill yet. This page works for your 3 newest raid kills on each boss.|r")
-        Line("Run the updater. A boss gets this page once all its logs are downloaded.")
+        Line("Run the updater. When it says Ready in the addon for this boss, click Load new logs.")
         return
     end
     local function Pct(v) return string.format("%.0f%%", v) end
