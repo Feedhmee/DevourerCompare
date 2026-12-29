@@ -2,7 +2,7 @@
 ## Title: Devourer Compare
 ## Notes: Compares your Mythic and Heroic kills with the top recent Warcraft Logs parses.
 ## Author: Feedhmee
-## Version: 1.6.0
+## Version: 1.6.1
 ## IconTexture: Interface\Icons\INV_Misc_Spyglass_03
 ## OptionalDeps: DevourerCompare_Data
 ## AddonCompartmentFunc: DevourerCompare_Toggle

@@ -409,7 +409,7 @@ function Refresh()
     if not mine or not group then
         frame.summary:SetText("")
         ShowLines({ { not mine and "You have no logged kill or key here with this spec."
-            or GROUPS[state.group].key == "SIM" and "Not enough top players with your item level and fight length for this kill. It works for your 3 newest raid kills."
+            or GROUPS[state.group].key == "SIM" and "This works for your 3 newest raid kills on each boss."
             or string.format("No top logs with this build in the last %d days. Try another group.", data.days) } })
         return
     end
@@ -420,6 +420,11 @@ function Refresh()
         Short(group.dps), group.cpm, Time(group.dur), old and "ffa040" or "999999", data.generated, data.days))
     if boss.key and mine.key and mine.key ~= boss.key then
         frame.summary:SetText(frame.summary:GetText() .. string.format("  |cffffa040Top logs are +%d keys|r", boss.key))
+    end
+    if GROUPS[state.group].key == "SIM" and group.il then
+        frame.summary:SetText(frame.summary:GetText() .. string.format("\n|cff%s%s %d logs: item level %.0f (yours %.0f), average fight %s (yours %s)|r",
+            mine.close == 1 and "999999" or "ffa040", mine.close == 1 and "Similar" or "Not very similar, but the closest",
+            group.n, group.il, mine.ilvl or 0, Time(group.dur), Time(mine.dur)))
     end
     ShowLines(BuildLines(mine, group, boss))
 end
@@ -484,7 +489,7 @@ end
 -- Addons can't start programs, so this hands over the updater's path to paste into Windows' Run box.
 local function BuildUpdatePanel()
     local p = CreateFrame("Frame", nil, frame)
-    p:SetPoint("TOPLEFT", 12, -150)
+    p:SetPoint("TOPLEFT", 12, -158)
     p:SetPoint("BOTTOMRIGHT", -12, 46)
     p:SetFrameLevel(frame:GetFrameLevel() + 50)
     p:EnableMouse(true)
@@ -566,7 +571,7 @@ local function Build()
     end)
 
     frame.summary = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    frame.summary:SetPoint("TOPLEFT", 18, -82)
+    frame.summary:SetPoint("TOPLEFT", 18, -78)
     frame.summary:SetWidth(684)
     frame.summary:SetJustifyH("LEFT")
     frame.summary:SetSpacing(3)
@@ -576,12 +581,12 @@ local function Build()
     local step = 692 / #tabs
     for i, t in ipairs(tabs) do
         local b = MakeButton(t[2], step - 6, function() state.tab = t[1]; frame.update:Hide(); Refresh() end)
-        b:SetPoint("TOPLEFT", 16 + (i - 1) * step, -120)
+        b:SetPoint("TOPLEFT", 16 + (i - 1) * step, -128)
         frame.tabs[t[1]] = b
     end
 
     frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
-    frame.scroll:SetPoint("TOPLEFT", 16, -152)
+    frame.scroll:SetPoint("TOPLEFT", 16, -160)
     frame.scroll:SetPoint("BOTTOMRIGHT", -34, 46)
     frame.content = CreateFrame("Frame", nil, frame.scroll)
     frame.content:SetSize(WIDTH, 1)

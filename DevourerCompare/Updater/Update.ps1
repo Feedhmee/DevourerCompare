@@ -271,11 +271,11 @@ function SumOf($Table) { $t = 0.0; foreach ($v in $Table.Values) { $t += [double
 
 function Get-GroupLua($Logs) {
     $n = $Logs.Count
-    $dps = 0.0; $cpm = 0.0; $dur = 0.0
+    $dps = 0.0; $cpm = 0.0; $dur = 0.0; $il = 0.0
     $c = @{}; $d = @{}; $u = @{}; $b = @{}; $bu = @{}; $ta = @{}; $it = @{}; $ie = @{}; $in = @{}
     foreach ($l in $Logs) {
         $s = $l.stats; $min = [double]$s.dur / 60
-        $dps += $l.dps; $dur += [double]$s.dur; $cpm += (SumOf $s.cast) / $min
+        $dps += $l.dps; $il += [double]$l.ilvl; $dur += [double]$s.dur; $cpm += (SumOf $s.cast) / $min
         foreach ($x in @($l.tal)) { if ($x) { $ta[$x] = [double]$ta[$x] + 1 } }
         foreach ($x in @($l.gear)) {
             if ($x) { $it[$x.id] = [double]$it[$x.id] + 1; $in[$x.id] = $x.n; if ($x.e) { $ie[$x.id] = [double]$ie[$x.id] + 1 } }
@@ -286,7 +286,7 @@ function Get-GroupLua($Logs) {
         foreach ($k in $seen.Keys)   { $u[$k] = [double]$u[$k] + 1 }
         foreach ($k in $s.buff.Keys) { $b[$k] = [double]$b[$k] + [double]$s.buff.$k; $bu[$k] = [double]$bu[$k] + 1 }
     }
-    $o = "{n=$n,dps=$(Num ($dps/$n)),cpm=$(Num ($cpm/$n)),dur=$(Num ($dur/$n)),ab={"
+    $o = "{n=$n,dps=$(Num ($dps/$n)),cpm=$(Num ($cpm/$n)),dur=$(Num ($dur/$n)),il=$(Num ($il/$n)),ab={"
     foreach ($k in ($u.Keys | Sort-Object)) {
         if ($u[$k] / $n -ge 0.1) { $o += "[$(Str $k)]={c=$(Num ([double]$c[$k]/$n)),d=$(Num ([double]$d[$k]/$n)),u=$(Num (100*$u[$k]/$n))}," }
     }
@@ -319,8 +319,11 @@ function Get-ExtraLua($Extra) {
 function Get-Similar($l, $Top) {
     foreach ($w in @(1, 0.2), @(2, 0.3)) {
         $set = @($Top | Where-Object { [Math]::Abs($_.ilvl - $l.ilvl) -le $w[0] -and [Math]::Abs([double]$_.stats.dur / [double]$l.stats.dur - 1) -le $w[1] })
-        if ($set.Count -ge 5) { return $set }
+        if ($set.Count -ge 5) { $l.close = $true; return $set }
     }
+    # Nobody is really close, so take the 10 nearest. The addon says how near they are.
+    $l.close = $false
+    return @($Top | Sort-Object { [Math]::Abs($_.ilvl - $l.ilvl) / 2 + [Math]::Abs([double]$_.stats.dur / [double]$l.stats.dur - 1) / 0.3 } | Select-Object -First 10)
 }
 
 function Get-MineLua($l) {
@@ -337,7 +340,7 @@ function Get-MineLua($l) {
     $o += '}'
     if ($l.key) { $o += ",key=$($l.key)" }
     if ($l.extra) { $o += ',' + (Get-ExtraLua $l.extra) }
-    if ($l.similar) { $o += ',sim=' + (Get-GroupLua $l.similar) }
+    if ($l.similar) { $o += ",close=$(if ($l.close) { 1 } else { 0 }),sim=" + (Get-GroupLua $l.similar) }
     return $o + '}'
 }
 
