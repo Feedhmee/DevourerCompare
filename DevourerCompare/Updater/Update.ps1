@@ -158,6 +158,39 @@ function Read-Tables($Logs) {
     }
 }
 
+function Get-DeathPath($Log) { return (Get-CachePath $Log).Replace('.json', '_deaths.json') }
+
+# Only for the user's own kills, to save the hourly limit.
+function Read-Deaths($Logs) {
+    $q = ''
+    for ($i = 0; $i -lt $Logs.Count; $i++) {
+        $l = $Logs[$i]
+        $q += " r$($i): reportData { report(code: `"$($l.code)`") { fights(fightIDs: [$($l.fight)]) { startTime } deaths: table(dataType: Deaths, fightIDs: [$($l.fight)]) } }"
+    }
+    $d = Invoke-Wcl $q
+    for ($i = 0; $i -lt $Logs.Count; $i++) {
+        $l = $Logs[$i]
+        $rep = $d."r$i".report
+        if (-not $rep -or -not $rep.deaths -or -not $rep.fights) { continue }
+        $t0 = [double]@($rep.fights)[0].startTime
+        $list = @(foreach ($e in @($rep.deaths.data.entries)) {
+            if ($e -and $e.name -eq $l.name) {
+                $by = if ($e.killingBlow -and $e.killingBlow.name) { $e.killingBlow.name } else { 'unknown' }
+                @{ t = ([double]$e.timestamp - $t0) / 1000; by = $by }
+            }
+        })
+        [IO.File]::WriteAllText((Get-DeathPath $l), (ConvertTo-Json @{ deaths = $list } -Depth 5 -Compress), $Utf8)
+    }
+}
+
+function Add-Deaths($Logs) {
+    Invoke-Batched @($Logs | Where-Object { -not (Test-Path (Get-DeathPath $_)) }) 5 'Read-Deaths'
+    foreach ($l in $Logs) {
+        $p = Get-DeathPath $l
+        if (Test-Path $p) { $l.deaths = @((ConvertFrom-BigJson ([IO.File]::ReadAllText($p, $Utf8))).deaths | Where-Object { $_ } | Sort-Object { [double]$_.t }) }
+    }
+}
+
 function Invoke-Batched($Logs, [int]$Size, [string]$Step) {
     for ($i = 0; $i -lt $Logs.Count; $i += $Size) {
         $part = @($Logs[$i..([Math]::Min($i + $Size, $Logs.Count) - 1)])
@@ -218,6 +251,8 @@ function Get-MineLua($l) {
     foreach ($k in $s.cast.Keys) { $keys[$k] = 1 }
     foreach ($k in $s.dmg.Keys) { $keys[$k] = 1 }
     foreach ($k in ($keys.Keys | Sort-Object)) { $o += "[$(Str $k)]={c=$(Num ([double]$s.cast.$k/$min)),d=$(Num ([double]$s.dmg.$k/[double]$s.dur))}," }
+    $o += '},deaths={'
+    foreach ($x in @($l.deaths)) { if ($x) { $o += "{t=$(Num $x.t),by=$(Str $x.by)}," } }
     $o += '},bu={'
     foreach ($k in ($s.buff.Keys | Sort-Object)) { $o += "[$(Str $k)]=$(Num $s.buff.$k)," }
     return $o + '}}'
@@ -294,6 +329,7 @@ try {
 
             $top = @(Get-LogData $top)
             $mine = @(Get-LogData $mine)
+            Add-Deaths $mine
             $groups = [ordered]@{
                 ALL  = $top
                 T10  = @($top | Select-Object -First 10)

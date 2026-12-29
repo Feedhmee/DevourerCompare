@@ -40,8 +40,20 @@ end
 local function BuildTips(mine, group)
     local tips = {}
     local function Add(score, text) tips[#tips + 1] = { score = score, text = text } end
+    -- Dying early lowers casts and uptime, so those tips get a note instead of looking like rotation mistakes.
+    local list, first = {}, nil
+    for _, d in ipairs(mine.deaths or {}) do
+        first = first or d.t
+        list[#list + 1] = string.format("%s (%s)", Time(d.t), d.by)
+    end
+    local early = first and first < mine.dur * 0.9
+    local note = early and " |cffffa040Partly because you died.|r" or ""
+    if first then
+        Add(1e10, string.format("|cffff5050You died at %s.|r %s", table.concat(list, " and "),
+            early and "Fix this first." or "It was close to the end, so it cost little damage."))
+    end
     if mine.cpm < group.cpm * 0.9 then
-        Add(1e9, string.format("Cast more: %.1f casts per minute, top players do %.1f.", mine.cpm, group.cpm))
+        Add(1e9, string.format("Cast more: %.1f casts per minute, top players do %.1f.%s", mine.cpm, group.cpm, note))
     end
     for name, a in pairs(group.ab) do
         local m = mine.ab[name]
@@ -50,7 +62,7 @@ local function BuildTips(mine, group)
         elseif not m and a.u >= 60 and a.d > group.dps * 0.02 then
             Add(a.d * 2, string.format("%s: %d%% of these players use it (%s DPS). You did no damage with it. Check your talents.", name, a.u, Short(a.d)))
         elseif m and a.u >= 60 and a.c >= 0.5 and m.c < a.c * 0.8 and a.d > group.dps * 0.02 then
-            Add(math.max(a.d - m.d, 1), string.format("%s: %.1f casts per minute, top players do %.1f.", name, m.c, a.c))
+            Add(math.max(a.d - m.d, 1), string.format("%s: %.1f casts per minute, top players do %.1f.%s", name, m.c, a.c, note))
         elseif m and a.u >= 60 and a.d - m.d > group.dps * 0.03 then
             Add(a.d - m.d, string.format("%s: %s less DPS than top players (%s, they do %s).", name, Short(a.d - m.d), Short(m.d), Short(a.d)))
         end
@@ -59,7 +71,7 @@ local function BuildTips(mine, group)
         local b = group.bu[name]
         local have = mine.bu[name] or 0
         if b and have < b.p - 5 then
-            Add(group.dps * (b.p - have) / 100, string.format("%s: active %.0f%% of the fight, top players %.0f%%.", name, have, b.p))
+            Add(group.dps * (b.p - have) / 100, string.format("%s: active %.0f%% of the fight, top players %.0f%%.%s", name, have, b.p, note))
         end
     end
     local theirs, yours = 0, false
