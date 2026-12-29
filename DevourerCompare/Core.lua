@@ -39,7 +39,7 @@ end
 -- Biggest differences first, scored by the damage or uptime behind them.
 local function BuildTips(mine, group)
     local tips = {}
-    local function Add(score, text) tips[#tips + 1] = { score = score, text = text } end
+    local function Add(score, text, key) tips[#tips + 1] = { score = score, text = text, key = key } end
     -- Dying early lowers casts and uptime, so those tips get a note instead of looking like rotation mistakes.
     local list, first = {}, nil
     for _, d in ipairs(mine.deaths or {}) do
@@ -50,34 +50,34 @@ local function BuildTips(mine, group)
     local note = early and " |cffffa040Partly because you died.|r" or ""
     if first then
         Add(1e10, string.format("|cffff5050You died at %s.|r %s", table.concat(list, " and "),
-            early and "Fix this first." or "It was close to the end, so it cost little damage."))
+            early and "Fix this first." or "It was close to the end, so it cost little damage."), early and "Dying")
     end
     if mine.cpm < group.cpm * 0.9 then
-        Add(1e9, string.format("Cast more: %.1f casts per minute, top players do %.1f.%s", mine.cpm, group.cpm, note))
+        Add(1e9, string.format("Cast more: %.1f casts per minute, top players do %.1f.%s", mine.cpm, group.cpm, note), "Too few casts")
     end
     for name, a in pairs(group.ab) do
         local m = mine.ab[name]
         if IsDamagePotion(name) then
             -- handled below, because players use different potions
         elseif not m and a.u >= 60 and a.d > group.dps * 0.02 then
-            Add(a.d * 2, string.format("%s: %d%% of these players use it (%s DPS). You did no damage with it. Check your talents.", name, a.u, Short(a.d)))
+            Add(a.d * 2, string.format("%s: %d%% of these players use it (%s DPS). You did no damage with it. Check your talents.", name, a.u, Short(a.d)), name .. " not used")
         elseif m and a.u >= 60 and a.c >= 0.5 and m.c < a.c * 0.8 and a.d > group.dps * 0.02 then
-            Add(math.max(a.d - m.d, 1), string.format("%s: %.1f casts per minute, top players do %.1f.%s", name, m.c, a.c, note))
+            Add(math.max(a.d - m.d, 1), string.format("%s: %.1f casts per minute, top players do %.1f.%s", name, m.c, a.c, note), name .. " cast too rarely")
         elseif m and a.u >= 60 and a.d - m.d > group.dps * 0.03 then
-            Add(a.d - m.d, string.format("%s: %s less DPS than top players (%s, they do %s).", name, Short(a.d - m.d), Short(m.d), Short(a.d)))
+            Add(a.d - m.d, string.format("%s: %s less DPS than top players (%s, they do %s).", name, Short(a.d - m.d), Short(m.d), Short(a.d)), "Low " .. name .. " damage")
         end
     end
     for name in pairs(CORE_BUFFS) do
         local b = group.bu[name]
         local have = mine.bu[name] or 0
         if b and have < b.p - 5 then
-            Add(group.dps * (b.p - have) / 100, string.format("%s: active %.0f%% of the fight, top players %.0f%%.%s", name, have, b.p, note))
+            Add(group.dps * (b.p - have) / 100, string.format("%s: active %.0f%% of the fight, top players %.0f%%.%s", name, have, b.p, note), "Low " .. name .. " uptime")
         end
     end
     local theirs, yours = 0, false
     for name, a in pairs(group.ab) do if IsDamagePotion(name) and a.c > 0 then theirs = theirs + a.u end end
     for name, a in pairs(mine.ab) do if IsDamagePotion(name) and a.c > 0 then yours = true end end
-    if theirs >= 60 and not yours then Add(group.dps * 0.05, "You used no damage potion on this kill.") end
+    if theirs >= 60 and not yours then Add(group.dps * 0.05, "You used no damage potion on this kill.", "No damage potion") end
     table.sort(tips, function(a, b) if a.score == b.score then return a.text < b.text end return a.score > b.score end)
     return tips
 end
@@ -95,9 +95,87 @@ local function SortedNames(a, b, value)
     return names
 end
 
-local function BuildLines(mine, group)
+-- The hero tree's own group when enough top players use it, otherwise all top logs.
+local function BestGroup(boss, mine)
+    for i, g in ipairs(GROUPS) do
+        local set = boss.groups[g.key]
+        if g.key == mine.tree and set and set.n >= 3 then return i, set end
+    end
+    return 1, boss.groups.ALL
+end
+
+local function Delta(now, before, fmt, lowerIsBetter)
+    local d = now - before
+    if math.abs(d) < 0.05 then return "|cff999999same|r" end
+    return string.format("|cff%s%s%s|r", (d > 0) ~= (lowerIsBetter or false) and "40ff40" or "ff5050", d > 0 and "+" or "-", fmt(math.abs(d)))
+end
+
+local function ProgressLines(Line, boss, mine)
+    local before = boss.mine[state.kill + 1]
+    if not before then
+        Line("|cffffd100This is your oldest saved kill here, so there is nothing earlier to compare it with.|r")
+        return
+    end
+    local function Num1(v) return string.format("%.1f", v) end
+    local function Pct(v) return string.format("%.0f%%", v) end
+    local function Count(v) return string.format("%d", v) end
+    Line("|cffffd100Compared with your previous kill|r", "|cffffd100" .. mine.date .. "|r", "|cffffd100" .. before.date .. "|r", "|cffffd100Change|r")
+    Line("DPS", Short(mine.dps), Short(before.dps), Delta(mine.dps, before.dps, Short))
+    Line("Percentile", Count(mine.pct), Count(before.pct), Delta(math.floor(mine.pct), math.floor(before.pct), Count))
+    if mine.deaths and before.deaths then
+        Line("Deaths", Count(#mine.deaths), Count(#before.deaths), Delta(#mine.deaths, #before.deaths, Count, true))
+    end
+    Line("Casts per minute", Num1(mine.cpm), Num1(before.cpm), Delta(mine.cpm, before.cpm, Num1))
+    for name in pairs(CORE_BUFFS) do
+        local a, b = mine.bu[name] or 0, before.bu[name] or 0
+        if a > 0 or b > 0 then Line(name .. " uptime", Pct(a), Pct(b), Delta(a, b, Pct)) end
+    end
+    Line("Fight length", Time(mine.dur), Time(before.dur), "")
+    if mine.tree ~= before.tree then
+        Line("|cffffa040You changed hero tree between these kills, so some spells can't be compared.|r")
+    end
+    Line("|cffffd100Damage by ability (DPS)|r")
+    local function value(n) return math.max(mine.ab[n] and mine.ab[n].d or 0, before.ab[n] and before.ab[n].d or 0) end
+    for _, name in ipairs(SortedNames(mine.ab, before.ab, value)) do
+        if value(name) > mine.dps * 0.02 then
+            local a, b = mine.ab[name] and mine.ab[name].d or 0, before.ab[name] and before.ab[name].d or 0
+            Line(name, Short(a), Short(b), Delta(a, b, Short))
+        end
+    end
+end
+
+local function OverviewLines(Line)
+    local rows, count, kills = {}, {}, 0
+    for _, boss in ipairs(Bosses()) do
+        local mine = boss.mine[1]
+        local _, group = nil, nil
+        if mine then _, group = BestGroup(boss, mine) end
+        if mine and group then
+            kills = kills + 1
+            local tips = BuildTips(mine, group)
+            for _, t in ipairs(tips) do if t.key then count[t.key] = (count[t.key] or 0) + 1 end end
+            rows[#rows + 1] = { "|cffffffff" .. boss.name .. "|r\n|cffb0b0b0" .. (tips[1] and tips[1].text or "No big problems") .. "|r",
+                string.format("%.0f", mine.pct), mine.deaths and tostring(#mine.deaths) or "-", mine.date }
+        else
+            rows[#rows + 1] = { "|cff808080" .. boss.name .. "|r", "-", "-", "|cff808080no kill|r" }
+        end
+    end
+    local repeated = {}
+    for key, n in pairs(count) do if n >= 2 then repeated[#repeated + 1] = { key = key, n = n } end end
+    table.sort(repeated, function(a, b) if a.n == b.n then return a.key < b.key end return a.n > b.n end)
+    if #repeated > 0 then
+        Line("|cffffd100You repeat these on your newest kills|r")
+        for i = 1, math.min(5, #repeated) do Line(string.format("%s: %d of %d bosses", repeated[i].key, repeated[i].n, kills)) end
+    end
+    Line("|cffffd100Boss and biggest problem|r", "|cffffd100Percentile|r", "|cffffd100Deaths|r", "|cffffd100Newest kill|r")
+    for _, r in ipairs(rows) do Line(r[1], r[2], r[3], r[4]) end
+end
+
+local function BuildLines(mine, group, boss)
     local L = {}
     local function Line(a, b, c, d) L[#L + 1] = { a, b, c, d } end
+    if state.tab == "progress" then ProgressLines(Line, boss, mine) return L end
+    if state.tab == "all" then OverviewLines(Line) return L end
     if state.tab == "tips" then
         local tips = BuildTips(mine, group)
         if #tips == 0 then Line("|cff40ff40No big differences. Nice.|r") end
@@ -161,12 +239,18 @@ local function ShowLines(lines)
 end
 
 function Refresh()
-    local data, _, mine, group = Current()
+    local data, boss, mine, group = Current()
     for _, menu in ipairs(frame.menus) do menu:GenerateMenu() end -- updates the shown choice
     for key, b in pairs(frame.tabs) do b:SetSelected(key == state.tab) end
     if not data then
         frame.summary:SetText("")
         ShowLines({ { "No " .. DIFFS[state.diff].label .. " data yet. Click Get new logs below." } })
+        return
+    end
+    if state.tab == "all" then
+        frame.summary:SetText(string.format("%s, your newest kill on every boss, compared with players of your hero tree.\n|cff999999Updated %s, last %d days|r",
+            DIFFS[state.diff].label, data.generated, data.days))
+        ShowLines(BuildLines())
         return
     end
     if not mine or not group then
@@ -180,7 +264,7 @@ function Refresh()
         "You: |cff%s%s DPS|r, %.0f percentile, %.1f casts/min, %s, %s\nTop: %s DPS, %.1f casts/min, %s average fight   |cff%sUpdated %s, last %d days|r",
         Colored(mine.dps, group.dps), Short(mine.dps), mine.pct, mine.cpm, Time(mine.dur), TREES[mine.tree] or mine.tree,
         Short(group.dps), group.cpm, Time(group.dur), old and "ffa040" or "999999", data.generated, data.days))
-    ShowLines(BuildLines(mine, group))
+    ShowLines(BuildLines(mine, group, boss))
 end
 
 -- Compare with your own hero tree when enough top players use it.
@@ -189,9 +273,7 @@ local function PickGroup()
     state.group = 1
     if boss then state.bossId = boss.id end
     if not mine then return end
-    for i, g in ipairs(GROUPS) do
-        if g.key == mine.tree and boss.groups[g.key] and boss.groups[g.key].n >= 3 then state.group = i end
-    end
+    state.group = BestGroup(boss, mine)
 end
 
 local function Kills() local b = Bosses()[state.boss]; return b and b.mine or {} end
@@ -333,9 +415,11 @@ local function Build()
     frame.summary:SetSpacing(3)
 
     frame.tabs = {}
-    for i, t in ipairs({ { "tips", "What to fix" }, { "damage", "Damage (DPS)" }, { "casts", "Casts per min" }, { "buffs", "Buff uptime" } }) do
-        local b = MakeButton(t[2], 164, function() state.tab = t[1]; frame.update:Hide(); Refresh() end)
-        b:SetPoint("TOPLEFT", 16 + (i - 1) * 172, -120)
+    local tabs = { { "tips", "What to fix" }, { "damage", "Damage" }, { "casts", "Casts" }, { "buffs", "Buffs" }, { "progress", "Progress" }, { "all", "All bosses" } }
+    local step = 692 / #tabs
+    for i, t in ipairs(tabs) do
+        local b = MakeButton(t[2], step - 6, function() state.tab = t[1]; frame.update:Hide(); Refresh() end)
+        b:SetPoint("TOPLEFT", 16 + (i - 1) * step, -120)
         frame.tabs[t[1]] = b
     end
 
