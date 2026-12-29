@@ -191,6 +191,54 @@ function Add-Deaths($Logs) {
     }
 }
 
+function Get-ExtraPath($Log) { return (Get-CachePath $Log).Replace('.json', '_extra.json') }
+
+# Talents, gear, stats and first casts. Only for a few logs per boss, to save the hourly limit.
+function Read-Extra($Logs) {
+    $q = ''
+    for ($i = 0; $i -lt $Logs.Count; $i++) {
+        $l = $Logs[$i]
+        $a = "fightIDs: [$($l.fight)], sourceID: $($l.sid)"
+        $q += " r$($i): reportData { report(code: `"$($l.code)`") { fights(fightIDs: [$($l.fight)]) { startTime } sum: table(dataType: Summary, $a) cast: table(dataType: Casts, $a) events(dataType: Casts, $a, limit: 300) { data } } }"
+    }
+    $d = Invoke-Wcl $q
+    for ($i = 0; $i -lt $Logs.Count; $i++) {
+        $l = $Logs[$i]
+        $rep = $d."r$i".report
+        if (-not $rep -or -not $rep.sum -or -not $rep.fights) { continue }
+        $info = $rep.sum.data.combatantInfo
+        $t0 = [double]@($rep.fights)[0].startTime
+        # The cast table names the real casts; the event list also holds automatic effects.
+        $names = @{}
+        foreach ($e in @($rep.cast.data.entries)) { if ($e -and $e.guid) { $names["$($e.guid)"] = $e.name } }
+        $open = @(foreach ($e in @($rep.events.data)) {
+            if ($e -and $e.type -eq 'cast' -and $names.ContainsKey("$($e.abilityGameID)")) {
+                $t = ([double]$e.timestamp - $t0) / 1000
+                if ($t -le 30) { @{ t = $t; s = $names["$($e.abilityGameID)"] } }
+            }
+        })
+        $gear = @(foreach ($g in @($info.gear)) {
+            if ($g -and $g.id -and [int]$g.itemLevel -ge 100) {
+                @{ id = [int]$g.id; n = $g.name; l = [int]$g.itemLevel; e = [bool]$g.permanentEnchant; o = [bool]$g.temporaryEnchant }
+            }
+        })
+        $stats = @{}
+        foreach ($k in 'Crit', 'Haste', 'Mastery', 'Versatility') { if ($info.stats.$k) { $stats[$k] = [double]$info.stats.$k.min } }
+        $out = @{ tal = @(@($info.talentTree) | Where-Object { $_ } | ForEach-Object { [int]$_.id }); gear = $gear; stats = $stats; open = $open }
+        [IO.File]::WriteAllText((Get-ExtraPath $l), (ConvertTo-Json $out -Depth 5 -Compress), $Utf8)
+    }
+}
+
+function Add-Extra($Logs) {
+    $todo = @($Logs | Where-Object { -not (Test-Path (Get-ExtraPath $_)) })
+    Invoke-Batched @($todo | Where-Object { -not $_.sid }) 10 'Resolve-Actors'
+    Invoke-Batched @($todo | Where-Object { $_.sid }) 3 'Read-Extra'
+    foreach ($l in $Logs) {
+        $p = Get-ExtraPath $l
+        if (Test-Path $p) { $l.extra = ConvertFrom-BigJson ([IO.File]::ReadAllText($p, $Utf8)) }
+    }
+}
+
 function Invoke-Batched($Logs, [int]$Size, [string]$Step) {
     for ($i = 0; $i -lt $Logs.Count; $i += $Size) {
         $part = @($Logs[$i..([Math]::Min($i + $Size, $Logs.Count) - 1)])
@@ -200,7 +248,8 @@ function Invoke-Batched($Logs, [int]$Size, [string]$Step) {
             if ($code -eq 401 -or $code -eq 403) { throw }
             foreach ($one in $part) { try { & $Step @($one) } catch { Write-Host "  Skipped log $($one.code): $($_.Exception.Message)" -ForegroundColor DarkYellow } }
         }
-        Write-Host ("`r  {0}: {1}/{2}   " -f $Step, [Math]::Min($i + $Size, $Logs.Count), $Logs.Count) -NoNewline
+        $label = @{ 'Resolve-Actors' = 'Finding players'; 'Read-Tables' = 'Reading logs'; 'Read-Deaths' = 'Reading your deaths'; 'Read-Extra' = 'Reading talents, gear and openers' }[$Step]
+        Write-Host ("`r  {0}: {1}/{2}   " -f $label, [Math]::Min($i + $Size, $Logs.Count), $Logs.Count) -NoNewline
     }
     if ($Logs.Count) { Write-Host '' }
 }
@@ -223,10 +272,14 @@ function SumOf($Table) { $t = 0.0; foreach ($v in $Table.Values) { $t += [double
 function Get-GroupLua($Logs) {
     $n = $Logs.Count
     $dps = 0.0; $cpm = 0.0; $dur = 0.0
-    $c = @{}; $d = @{}; $u = @{}; $b = @{}; $bu = @{}
+    $c = @{}; $d = @{}; $u = @{}; $b = @{}; $bu = @{}; $ta = @{}; $it = @{}; $ie = @{}; $in = @{}
     foreach ($l in $Logs) {
         $s = $l.stats; $min = [double]$s.dur / 60
         $dps += $l.dps; $dur += [double]$s.dur; $cpm += (SumOf $s.cast) / $min
+        foreach ($x in @($l.tal)) { if ($x) { $ta[$x] = [double]$ta[$x] + 1 } }
+        foreach ($x in @($l.gear)) {
+            if ($x) { $it[$x.id] = [double]$it[$x.id] + 1; $in[$x.id] = $x.n; if ($x.e) { $ie[$x.id] = [double]$ie[$x.id] + 1 } }
+        }
         $seen = @{}
         foreach ($k in $s.cast.Keys) { $c[$k] = [double]$c[$k] + [double]$s.cast.$k / $min; $seen[$k] = 1 }
         foreach ($k in $s.dmg.Keys)  { $d[$k] = [double]$d[$k] + [double]$s.dmg.$k / [double]$s.dur; $seen[$k] = 1 }
@@ -241,12 +294,38 @@ function Get-GroupLua($Logs) {
     foreach ($k in ($bu.Keys | Sort-Object)) {
         if ($bu[$k] / $n -ge 0.5) { $o += "[$(Str $k)]={p=$(Num ($b[$k]/$n)),u=$(Num (100*$bu[$k]/$n))}," }
     }
+    $o += '},tal={'
+    foreach ($k in ($ta.Keys | Sort-Object)) { if ($ta[$k] / $n -ge 0.05) { $o += "[$k]=$(Num ([Math]::Round(100*$ta[$k]/$n)))," } }
+    $o += '},it={'
+    foreach ($k in ($it.Keys | Sort-Object)) {
+        if ($it[$k] / $n -ge 0.08) { $o += "[$k]={n=$(Str $in[$k]),u=$(Num ([Math]::Round(100*$it[$k]/$n))),e=$(Num ([Math]::Round(100*[double]$ie[$k]/$it[$k])))}," }
+    }
     return $o + '}}'
+}
+
+function Get-ExtraLua($Extra) {
+    $o = 'tal={'
+    foreach ($x in @($Extra.tal)) { if ($x) { $o += "[$x]=1," } }
+    $o += '},gear={'
+    foreach ($g in @($Extra.gear)) { if ($g) { $o += "{id=$($g.id),n=$(Str $g.n),l=$($g.l),e=$(if ($g.e) { 1 } else { 0 }),o=$(if ($g.o) { 1 } else { 0 })}," } }
+    $o += '},stats={'
+    foreach ($k in 'Crit', 'Haste', 'Mastery', 'Versatility') { if ($null -ne $Extra.stats.$k) { $o += "$k=$(Num $Extra.stats.$k)," } }
+    $o += '},open={'
+    foreach ($x in @($Extra.open)) { if ($x) { $o += "{t=$(Num $x.t),s=$(Str $x.s)}," } }
+    return $o + '}'
+}
+
+# Recent top players with nearly the same item level and fight length.
+function Get-Similar($l, $Top) {
+    foreach ($w in @(1, 0.2), @(2, 0.3)) {
+        $set = @($Top | Where-Object { [Math]::Abs($_.ilvl - $l.ilvl) -le $w[0] -and [Math]::Abs([double]$_.stats.dur / [double]$l.stats.dur - 1) -le $w[1] })
+        if ($set.Count -ge 5) { return $set }
+    }
 }
 
 function Get-MineLua($l) {
     $s = $l.stats; $min = [double]$s.dur / 60
-    $o = "{date=$(Str (KillDate $l.start)),dps=$(Num $l.dps),pct=$(Num $l.pct),dur=$(Num $s.dur),tree=$(Str $s.tree),cpm=$(Num ((SumOf $s.cast)/$min)),ab={"
+    $o = "{date=$(Str (KillDate $l.start)),ilvl=$(Num $l.ilvl),dps=$(Num $l.dps),pct=$(Num $l.pct),dur=$(Num $s.dur),tree=$(Str $s.tree),cpm=$(Num ((SumOf $s.cast)/$min)),ab={"
     $keys = @{}
     foreach ($k in $s.cast.Keys) { $keys[$k] = 1 }
     foreach ($k in $s.dmg.Keys) { $keys[$k] = 1 }
@@ -255,30 +334,109 @@ function Get-MineLua($l) {
     foreach ($x in @($l.deaths)) { if ($x) { $o += "{t=$(Num $x.t),by=$(Str $x.by)}," } }
     $o += '},bu={'
     foreach ($k in ($s.buff.Keys | Sort-Object)) { $o += "[$(Str $k)]=$(Num $s.buff.$k)," }
-    return $o + '}}'
+    $o += '}'
+    if ($l.key) { $o += ",key=$($l.key)" }
+    if ($l.extra) { $o += ',' + (Get-ExtraLua $l.extra) }
+    if ($l.similar) { $o += ',sim=' + (Get-GroupLua $l.similar) }
+    return $o + '}'
 }
 
 function Get-BossFile($Id, [string]$Level) {
-    if ($Level -eq 'Heroic') { return Join-Path $StateDir "boss_${Id}_heroic.lua" }
+    if ($Level -ne 'Mythic') { return Join-Path $StateDir "boss_${Id}_$($Level.ToLower()).lua" }
     return Join-Path $StateDir "boss_$Id.lua"
 }
 
 # Every finished boss is kept in its own file, so an interrupted run never loses the others.
 function Save-Data {
     $lists = @{}
-    foreach ($level in 'Mythic', 'Heroic') {
-        $lists[$level] = @(foreach ($id in $script:BossIds) {
+    foreach ($level in 'Mythic', 'Heroic', 'Keys') {
+        $ids = if ($level -eq 'Keys') { $script:KeyIds } else { $script:BossIds }
+        $lists[$level] = @(foreach ($id in $ids) {
             $f = Get-BossFile $id $level
             if (Test-Path $f) { [IO.File]::ReadAllText($f, $Utf8) }
         }) -join ",`n"
     }
-    if (-not ($lists.Mythic + $lists.Heroic)) { return }
+    if (-not ($lists.Mythic + $lists.Heroic + $lists.Keys)) { return }
     [void][IO.Directory]::CreateDirectory($DataDir)
     $toc = [IO.File]::ReadAllLines((Join-Path (Split-Path $PSScriptRoot -Parent) 'DevourerCompare.toc'))[0]
     [IO.File]::WriteAllText((Join-Path $DataDir 'DevourerCompare_Data.toc'), "$toc`n## Title: Devourer Compare (log data)`n## Notes: Written by the Devourer Compare updater.`n`nData.lua`n", $Utf8)
     $t = "-- Generated by Updater\Update.bat. Do not edit.`nDevourerCompareData={generated=$(Str (Get-Date).ToString('yyyy-MM-dd HH:mm', $Inv)),days=$($script:Cfg.Days),top=$($script:Cfg.TopCount),spec=$(Str $script:Cfg.SpecName),char=$(Str $script:Char),updater=$(Str (Join-Path $PSScriptRoot 'Update.bat')),stamp=$([long]([DateTime]::UtcNow - [DateTime]'1970-01-01').TotalSeconds),bosses={`n"
-    $t += $lists.Mythic + "`n},heroic={`n" + $lists.Heroic + "`n}}`n"
+    $t += $lists.Mythic + "`n},heroic={`n" + $lists.Heroic + "`n},keys={`n" + $lists.Keys + "`n}}`n"
     [IO.File]::WriteAllText((Join-Path $DataDir 'Data.lua'), $t, $Utf8)
+}
+
+# Finds the user's own kills and the recent top logs for one boss.
+function Read-Rankings($Job) {
+    $enc = $Job.enc
+    $er = (Invoke-Wcl "characterData { character(id: $($Cfg.CharacterId)) { encounterRankings(encounterID: $($enc.id), difficulty: $($Job.diff), specName: `"$($Cfg.SpecName)`", metric: dps) } }").characterData.character.encounterRankings
+    if ($er -and $er.error) { throw $er.error }
+    $mine = @(foreach ($x in @($er.ranks)) {
+        if ($x -and $x.report -and $x.report.code -and (-not $x.spec -or $x.spec -eq $Cfg.SpecName)) {
+            $k = @{ name = $script:Char; code = $x.report.code; fight = [int]$x.report.fightID; start = [double]$x.startTime; dps = [double]$x.amount; pct = [double]$x.rankPercent; ilvl = [double]$x.bracketData }
+            if ($Job.level -eq 'Keys') { $k.key = [int]$x.bracketData; $k.ilvl = 0 }
+            $k
+        }
+    })
+    $Job.mine = @($mine | Sort-Object { -$_.start } | Select-Object -First $Cfg.MyKills)
+    Write-Host "  Found $($Job.mine.Count) of your $($Cfg.SpecName) $(if ($Job.level -eq 'Keys') { 'runs' } else { 'kills' })"
+
+    # Mythic+ is compared at the level of the user's highest key. Bracket 1 is a +2 key.
+    $bracket = ''
+    if ($Job.level -eq 'Keys') {
+        if (-not $Job.mine.Count) { $Job.top = @(); return }
+        $key = ($Job.mine | ForEach-Object { $_.key } | Measure-Object -Maximum).Maximum
+        $Job.key = [int]$key
+        if ($key -ge 2) { $bracket = ", bracket: $($key - 1)" }
+    }
+    $top = @()
+    for ($page = 1; $page -le $MaxPages -and $top.Count -lt $Job.count; $page++) {
+        $r = (Invoke-Wcl "worldData { encounter(id: $($enc.id)) { characterRankings(className: `"$($Cfg.ClassName)`", specName: `"$($Cfg.SpecName)`", difficulty: $($Job.diff), metric: dps, page: $page, includeCombatantInfo: true$bracket) } }").worldData.encounter.characterRankings
+        if ($r.error) { throw $r.error }
+        foreach ($x in @($r.rankings)) {
+            if ($top.Count -ge $Job.count) { break }
+            if ($x -and $x.report -and $x.report.code -and [double]$x.startTime -ge $cutoff) {
+                $ids = @{}
+                $gear = @(foreach ($g in @($x.gear)) {
+                    if ($g -and $g.id -and [int]$g.itemLevel -ge 100 -and -not $ids["$($g.id)"]) { $ids["$($g.id)"] = 1; @{ id = [int]$g.id; n = $g.name; e = [bool]$g.permanentEnchant } }
+                })
+                $top += @{ name = $x.name; code = $x.report.code; fight = [int]$x.report.fightID; start = [double]$x.startTime; dps = [double]$x.amount; ilvl = [double]$x.bracketData; gear = $gear; tal = @(@($x.talents) | Where-Object { $_ } | ForEach-Object { [int]$_.talentID }) }
+            }
+        }
+        if (-not $r.hasMorePages) { break }
+    }
+    $Job.top = $top
+    Write-Host "  Found $($top.Count) recent top logs$(if ($Job.key) { " of +$($Job.key) keys" })"
+}
+
+function Update-Boss($Job, [int]$Round) {
+    $enc = $Job.enc
+    $all = @($Job.top)
+    $use = $all
+    if ($Round -eq 1) {
+        # Logs that are already saved cost nothing, so they are always used.
+        $use = @(for ($i = 0; $i -lt $all.Count; $i++) { if ($i -lt 25 -or (Test-Path (Get-CachePath $all[$i]))) { $all[$i] } })
+        $Job.waiting = $use.Count -lt $all.Count
+    }
+    $top = @(Get-LogData $use)
+    $mine = @(Get-LogData @($Job.mine))
+    Add-Deaths $mine
+    $ann = @($top | Where-Object { $_.stats.tree -eq 'ANN' })
+    $scar = @($top | Where-Object { $_.stats.tree -eq 'SCAR' })
+    $newest = @($mine | Select-Object -First 3)
+    $best = @(@($ann | Select-Object -First 1) + @($scar | Select-Object -First 1) | Where-Object { $_ })
+    Add-Extra @($newest + $best)
+    if ($Job.level -ne 'Keys') { foreach ($l in $newest) { $l.similar = @(Get-Similar $l $top) } }
+
+    $groups = [ordered]@{ ALL = $top; T10 = @($top | Select-Object -First 10); ANN = $ann; SCAR = $scar }
+    $g = ''
+    foreach ($k in $groups.Keys) { $set = @($groups[$k]); if ($set.Count) { $g += "$k=$(Get-GroupLua $set)," } }
+    $m = @($mine | ForEach-Object { Get-MineLua $_ }) -join ','
+    $b = ''
+    foreach ($l in $best) { if ($l.extra) { $b += "$($l.stats.tree)={name=$(Str $l.name),dps=$(Num $l.dps),$(Get-ExtraLua $l.extra)}," } }
+    $lua = "{id=$($enc.id),name=$(Str $enc.name)$(if ($Job.key) { ",key=$($Job.key)" }),groups={$g},best={$b},mine={$m}}"
+    [IO.File]::WriteAllText((Get-BossFile $enc.id $Job.level), $lua, $Utf8)
+    Save-Data
+    Write-Host '  Ready in the addon' -ForegroundColor Green
 }
 
 try {
@@ -295,54 +453,43 @@ try {
     $script:BossIds = @($base.worldData.zone.encounters | ForEach-Object { $_.id })
     Write-Host "Comparing $char with the top $($Cfg.TopCount) $($Cfg.SpecName) logs of the last $($Cfg.Days) days" -ForegroundColor Cyan
     $only = @($Cfg.OnlyBosses | Where-Object { $_ })
-    $levels = @($Cfg.Difficulties | Where-Object { $_ -eq 'Mythic' -or $_ -eq 'Heroic' })
-    if (-not $levels.Count) { $levels = @('Mythic', 'Heroic') } # settings saved by older versions
-    foreach ($level in $levels) {
-        $diff = if ($level -eq 'Heroic') { 4 } else { 5 }
-        foreach ($enc in @($base.worldData.zone.encounters)) {
-            if ($only.Count -and $only -notcontains $enc.name) { continue }
-            Write-Host "`n$($enc.name) ($level)" -ForegroundColor White
+    $want = @($Cfg.Difficulties | Where-Object { $_ })
+    if (-not $want.Count -or $Cfg.SettingsVersion -lt 2) { $want = @('Mythic', 'Heroic', 'Mythic+') } # older settings
+    $keysTop = if ($Cfg.KeysTopCount) { [int]$Cfg.KeysTopCount } else { 30 }
 
-            $top = @()
-            for ($page = 1; $page -le $MaxPages -and $top.Count -lt $Cfg.TopCount; $page++) {
-                $r = (Invoke-Wcl "worldData { encounter(id: $($enc.id)) { characterRankings(className: `"$($Cfg.ClassName)`", specName: `"$($Cfg.SpecName)`", difficulty: $diff, metric: dps, page: $page) } }").worldData.encounter.characterRankings
-                if ($r.error) { throw "Rankings: $($r.error)" }
-                foreach ($x in @($r.rankings)) {
-                    if ($top.Count -ge $Cfg.TopCount) { break }
-                    if ($x -and $x.report -and $x.report.code -and [double]$x.startTime -ge $cutoff) {
-                        $top += @{ name = $x.name; code = $x.report.code; fight = [int]$x.report.fightID; start = [double]$x.startTime; dps = [double]$x.amount }
-                    }
-                }
-                if (-not $r.hasMorePages) { break }
-            }
-            Write-Host "  Found $($top.Count) recent top logs"
+    # The running Mythic+ season is found by name, so a new season needs no update.
+    $script:KeyIds = @()
+    $keyBosses = @()
+    if ($want -contains 'Mythic+') {
+        try {
+            $zones = (Invoke-Wcl 'worldData { expansions { id zones { id name frozen encounters { id name } } } }').worldData.expansions
+            $season = @(foreach ($x in @($zones)) { foreach ($z in @($x.zones)) { if ($z.name -match '^Mythic\+ Season \d+$' -and -not $z.frozen) { $z } } }) | Sort-Object { -[int]$_.id } | Select-Object -First 1
+            if ($season) { $keyBosses = @($season.encounters); $script:KeyIds = @($keyBosses | ForEach-Object { $_.id }) }
+        } catch { Write-Host "  Mythic+ skipped: $($_.Exception.Message)" -ForegroundColor DarkYellow }
+    }
 
-            $er = (Invoke-Wcl "characterData { character(id: $($Cfg.CharacterId)) { encounterRankings(encounterID: $($enc.id), difficulty: $diff, specName: `"$($Cfg.SpecName)`", metric: dps) } }").characterData.character.encounterRankings
-            $mine = @()
-            foreach ($x in @($er.ranks)) {
-                if ($x -and $x.report -and $x.report.code -and (-not $x.spec -or $x.spec -eq $Cfg.SpecName)) {
-                    $mine += @{ name = $char; code = $x.report.code; fight = [int]$x.report.fightID; start = [double]$x.startTime; dps = [double]$x.amount; pct = [double]$x.rankPercent }
-                }
-            }
-            $mine = @($mine | Sort-Object { -$_.start } | Select-Object -First $Cfg.MyKills)
-            Write-Host "  Found $($mine.Count) of your $($Cfg.SpecName) kills"
+    $jobs = @()
+    if ($want -contains 'Mythic')  { foreach ($e in @($base.worldData.zone.encounters)) { $jobs += @{ enc = $e; level = 'Mythic'; diff = 5; count = [int]$Cfg.TopCount } } }
+    if ($want -contains 'Mythic+') { foreach ($e in $keyBosses) { $jobs += @{ enc = $e; level = 'Keys'; diff = 10; count = $keysTop } } }
+    if ($want -contains 'Heroic')  { foreach ($e in @($base.worldData.zone.encounters)) { $jobs += @{ enc = $e; level = 'Heroic'; diff = 4; count = [int]$Cfg.TopCount } } }
+    if ($only.Count) { $jobs = @($jobs | Where-Object { $only -contains $_.enc.name }) }
+    $title = @{ Mythic = 'Mythic'; Heroic = 'Heroic'; Keys = 'Mythic+' }
 
-            $top = @(Get-LogData $top)
-            $mine = @(Get-LogData $mine)
-            Add-Deaths $mine
-            $groups = [ordered]@{
-                ALL  = $top
-                T10  = @($top | Select-Object -First 10)
-                ANN  = @($top | Where-Object { $_.stats.tree -eq 'ANN' })
-                SCAR = @($top | Where-Object { $_.stats.tree -eq 'SCAR' })
+    # First a quick look at everything with 25 logs each, then the rest.
+    foreach ($round in 1, 2) {
+        foreach ($job in $jobs) {
+            $enc = $job.enc
+            if ($round -eq 2 -and ($job.failed -or -not $job.waiting)) { continue }
+            Write-Host "`n$($enc.name) ($($title[$job.level]))$(if ($round -eq 2) { ', remaining logs' })" -ForegroundColor White
+            try {
+                if ($round -eq 1) { Read-Rankings $job }
+                Update-Boss $job $round
+            } catch {
+                $code = Get-StatusCode $_
+                if ($code -eq 401 -or $code -eq 403 -or $code -eq 429) { throw }
+                $job.failed = $true
+                Write-Host "  Skipped: $($_.Exception.Message)" -ForegroundColor DarkYellow
             }
-            $g = ''
-            foreach ($k in $groups.Keys) { $set = @($groups[$k]); if ($set.Count) { $g += "$k=$(Get-GroupLua $set)," } }
-            $m = @($mine | ForEach-Object { Get-MineLua $_ }) -join ','
-            $lua = "{id=$($enc.id),name=$(Str $enc.name),groups={$g},mine={$m}}"
-            [IO.File]::WriteAllText((Get-BossFile $enc.id $level), $lua, $Utf8)
-            Save-Data
-            Write-Host '  Ready in the addon' -ForegroundColor Green
         }
     }
     Write-Host "`nDone. Click Load new logs in the addon, or type /reload`nFirst time with this version? Restart WoW once instead." -ForegroundColor Green

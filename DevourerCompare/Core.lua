@@ -3,8 +3,9 @@
 local GROUPS = {
     { key = "ALL", label = "Top logs" }, { key = "T10", label = "Top 10" },
     { key = "ANN", label = "Annihilator" }, { key = "SCAR", label = "Void-Scarred" },
+    { key = "SIM", label = "Players like you" },
 }
-local DIFFS = { { key = "bosses", label = "Mythic" }, { key = "heroic", label = "Heroic" } }
+local DIFFS = { { key = "bosses", label = "Mythic" }, { key = "heroic", label = "Heroic" }, { key = "keys", label = "Mythic+" } }
 local TREES = { ANN = "Annihilator", SCAR = "Void-Scarred", OTHER = "Unknown build" }
 local CORE_BUFFS = { ["Void Metamorphosis"] = true, ["Feast of Souls"] = true }
 local ROW, WIDTH = 20, 660
@@ -30,10 +31,81 @@ end
 
 local function Bosses() return DevourerCompareData and DevourerCompareData[DIFFS[state.diff].key] or {} end
 
+-- "Players like you" belongs to one kill; the other groups belong to the boss.
+local function GetGroup(boss, mine, key)
+    if key == "SIM" then return mine and mine.sim end
+    return boss.groups[key]
+end
+
 local function Current()
     local data, boss = DevourerCompareData, Bosses()[state.boss]
     if not boss then return end
-    return data, boss, boss.mine[state.kill], boss.groups[GROUPS[state.group].key]
+    return data, boss, boss.mine[state.kill], GetGroup(boss, boss.mine[state.kill], GROUPS[state.group].key)
+end
+
+-- Talent names come from the game itself, because the logs only hold their numbers.
+local talentNames = {}
+local function TalentName(id)
+    if talentNames[id] then return talentNames[id] end
+    local ok, name = pcall(function()
+        local entry = C_Traits.GetEntryInfo(C_ClassTalents.GetActiveConfigID(), id)
+        if entry.subTreeID and not entry.definitionID then return false end -- the hero tree itself
+        local def = C_Traits.GetDefinitionInfo(entry.definitionID)
+        if def.overrideName and def.overrideName ~= "" then return def.overrideName end
+        return C_Spell.GetSpellName(def.overriddenSpellID or def.spellID)
+    end)
+    if ok and name then talentNames[id] = name return name end
+    if ok and name == false then return nil end
+    return "Talent " .. id
+end
+
+local SLOTS = {
+    INVTYPE_HEAD = "Head", INVTYPE_NECK = "Neck", INVTYPE_SHOULDER = "Shoulder", INVTYPE_CLOAK = "Back",
+    INVTYPE_CHEST = "Chest", INVTYPE_ROBE = "Chest", INVTYPE_WRIST = "Wrist", INVTYPE_HAND = "Hands",
+    INVTYPE_WAIST = "Waist", INVTYPE_LEGS = "Legs", INVTYPE_FEET = "Feet", INVTYPE_FINGER = "Ring",
+    INVTYPE_TRINKET = "Trinket", INVTYPE_WEAPON = "Weapon", INVTYPE_WEAPONMAINHAND = "Weapon",
+    INVTYPE_WEAPONOFFHAND = "Weapon", INVTYPE_2HWEAPON = "Weapon",
+}
+local function SlotOf(id)
+    local loc = select(4, C_Item.GetItemInfoInstant(id))
+    return SLOTS[loc or ""]
+end
+
+-- Share of a group's items in each slot that carry an enchant.
+local function EnchantShare(group)
+    local sum, enchanted = {}, {}
+    for id, item in pairs(group.it or {}) do
+        local slot = SlotOf(id)
+        if slot then
+            sum[slot] = (sum[slot] or 0) + item.u
+            enchanted[slot] = (enchanted[slot] or 0) + item.u * item.e / 100
+        end
+    end
+    local share = {}
+    for slot, n in pairs(sum) do share[slot] = 100 * enchanted[slot] / n end
+    return share
+end
+
+-- Talents most of the group takes and this kill lacks, and the other way round.
+local function TalentDiff(mine, group)
+    local missing, rare = {}, {}
+    if not mine.tal or not next(mine.tal) or not group.tal or not next(group.tal) then return end
+    for id, u in pairs(group.tal) do
+        if u >= 60 and not mine.tal[id] then
+            local name = TalentName(id)
+            if name then missing[#missing + 1] = { name = name, u = u } end
+        end
+    end
+    for id in pairs(mine.tal) do
+        local u = group.tal[id] or 0
+        if u <= 30 then
+            local name = TalentName(id)
+            if name then rare[#rare + 1] = { name = name, u = u } end
+        end
+    end
+    table.sort(missing, function(a, b) if a.u == b.u then return a.name < b.name end return a.u > b.u end)
+    table.sort(rare, function(a, b) if a.u == b.u then return a.name < b.name end return a.u < b.u end)
+    return missing, rare
 end
 
 -- Biggest differences first, scored by the damage or uptime behind them.
@@ -73,6 +145,25 @@ local function BuildTips(mine, group)
         if b and have < b.p - 5 then
             Add(group.dps * (b.p - have) / 100, string.format("%s: active %.0f%% of the fight, top players %.0f%%.%s", name, have, b.p, note), "Low " .. name .. " uptime")
         end
+    end
+    local missing = TalentDiff(mine, group)
+    local shown = 0
+    for _, t in ipairs(missing or {}) do
+        local known = group.ab[t.name] and not mine.ab[t.name] -- already listed as an unused ability
+        if t.u >= 80 and shown < 3 and not known then
+            shown = shown + 1
+            Add(group.dps * 0.04 * t.u / 100, string.format("Talent %s: %d%% of these players take it, you don't.", t.name, t.u), "Talent " .. t.name .. " not taken")
+        end
+    end
+    if mine.gear and #mine.gear > 0 then
+        local share, bare, oiled, weapon = EnchantShare(group), {}, false, false
+        for _, g in ipairs(mine.gear) do
+            local slot = SlotOf(g.id)
+            if slot == "Weapon" then weapon = true; oiled = oiled or g.o == 1 end
+            if slot and g.e == 0 and (share[slot] or 0) >= 60 then bare[#bare + 1] = slot:lower() end
+        end
+        if #bare > 0 then Add(group.dps * 0.03, "Missing enchant: " .. table.concat(bare, ", ") .. ".", "Missing enchants") end
+        if weapon and not oiled then Add(group.dps * 0.02, "No weapon oil on this kill.", "No weapon oil") end
     end
     local theirs, yours = 0, false
     for name, a in pairs(group.ab) do if IsDamagePotion(name) and a.c > 0 then theirs = theirs + a.u end end
@@ -144,6 +235,66 @@ local function ProgressLines(Line, boss, mine)
     end
 end
 
+local function BuildPage(Line, boss, mine, group)
+    if not mine.gear or #mine.gear == 0 then
+        Line("|cffffd100Talents and gear are only saved for your 3 newest kills on each boss.|r")
+        return
+    end
+    local best = boss.best and (boss.best[mine.tree] or boss.best.SCAR or boss.best.ANN)
+    if best and next(mine.stats) then
+        Line("|cffffd100Stats|r", "|cffffd100You|r", "|cffffd100" .. best.name .. "|r")
+        for _, k in ipairs({ "Crit", "Haste", "Mastery", "Versatility" }) do
+            Line(k, tostring(mine.stats[k] or 0), tostring(best.stats[k] or 0))
+        end
+    end
+    local missing, rare = TalentDiff(mine, group)
+    if missing then
+        Line("|cffffd100Talents you don't have, but most of them take|r", nil, nil, nil)
+        if #missing == 0 then Line("|cff40ff40None. You have all the common ones.|r") end
+        for _, t in ipairs(missing) do Line(t.name, "|cffff5050no|r", string.format("%d%%", t.u)) end
+        if #rare > 0 then Line("|cffffd100Talents you have, but few of them take|r") end
+        for _, t in ipairs(rare) do Line(t.name, "yes", string.format("%d%%", t.u)) end
+    end
+    local bySlot = {}
+    for id, item in pairs(group.it or {}) do
+        local slot = SlotOf(id)
+        if slot then
+            bySlot[slot] = bySlot[slot] or {}
+            table.insert(bySlot[slot], { id = id, n = item.n, u = item.u })
+        end
+    end
+    Line("|cffffd100Your gear and what they use most|r", "|cffffd100Item level|r", "|cffffd100Same item|r", "|cffffd100Enchant|r")
+    local share = EnchantShare(group)
+    for _, g in ipairs(mine.gear) do
+        local slot = SlotOf(g.id)
+        if slot then
+            local list, same, names = bySlot[slot] or {}, 0, {}
+            table.sort(list, function(a, b) if a.u == b.u then return a.n < b.n end return a.u > b.u end)
+            for i, item in ipairs(list) do
+                if item.id == g.id then same = item.u end
+                if i <= (slot == "Trinket" and 3 or 2) then names[#names + 1] = string.format("%s %d%%", item.n, item.u) end
+            end
+            local enchant = ""
+            if (share[slot] or 0) >= 60 then enchant = g.e == 1 and "|cff40ff40yes|r" or "|cffff5050missing|r" end
+            Line(slot .. ": " .. g.n .. "\n|cffb0b0b0" .. table.concat(names, ", ") .. "|r", tostring(g.l), string.format("%d%%", same), enchant)
+        end
+    end
+end
+
+local function OpenerPage(Line, boss, mine)
+    local best = boss.best and (boss.best[mine.tree] or boss.best.SCAR or boss.best.ANN)
+    if not mine.open or #mine.open == 0 or not best or #best.open == 0 then
+        Line("|cffffd100Openers are only saved for your 3 newest kills on each boss.|r")
+        return
+    end
+    Line("|cffffd100Your first 30 seconds|r", string.format("|cffffd100%s (%s DPS)|r", best.name, Short(best.dps)))
+    if boss.best[mine.tree] == nil then Line("|cffffa040This player uses the other hero tree.|r") end
+    for i = 1, math.max(#mine.open, #best.open) do
+        local a, b = mine.open[i], best.open[i]
+        Line(a and string.format("|cff999999%4.1f|r  %s", a.t, a.s) or " ", b and string.format("|cff999999%4.1f|r  %s", b.t, b.s) or " ")
+    end
+end
+
 local function OverviewLines(Line)
     local rows, count, kills = {}, {}, 0
     for _, boss in ipairs(Bosses()) do
@@ -174,12 +325,14 @@ end
 local function BuildLines(mine, group, boss)
     local L = {}
     local function Line(a, b, c, d) L[#L + 1] = { a, b, c, d } end
+    if state.tab == "build" then BuildPage(Line, boss, mine, group) return L end
+    if state.tab == "opener" then OpenerPage(Line, boss, mine) return L end
     if state.tab == "progress" then ProgressLines(Line, boss, mine) return L end
     if state.tab == "all" then OverviewLines(Line) return L end
     if state.tab == "tips" then
         local tips = BuildTips(mine, group)
         if #tips == 0 then Line("|cff40ff40No big differences. Nice.|r") end
-        for i = 1, math.min(12, #tips) do Line(i .. ". " .. tips[i].text) end
+        for i = 1, math.min(15, #tips) do Line(i .. ". " .. tips[i].text) end
     elseif state.tab == "buffs" then
         Line("|cffffd100Buff|r", "|cffffd100You|r", "|cffffd100Top|r", "|cffffd100Used by|r")
         for _, name in ipairs(SortedNames(group.bu, {}, function(n) return group.bu[n].p end)) do
@@ -255,7 +408,8 @@ function Refresh()
     end
     if not mine or not group then
         frame.summary:SetText("")
-        ShowLines({ { not mine and "You have no logged kill on this boss with this spec."
+        ShowLines({ { not mine and "You have no logged kill or key here with this spec."
+            or GROUPS[state.group].key == "SIM" and "Not enough top players with your item level and fight length for this kill. It works for your 3 newest raid kills."
             or string.format("No top logs with this build in the last %d days. Try another group.", data.days) } })
         return
     end
@@ -264,6 +418,9 @@ function Refresh()
         "You: |cff%s%s DPS|r, %.0f percentile, %.1f casts/min, %s, %s\nTop: %s DPS, %.1f casts/min, %s average fight   |cff%sUpdated %s, last %d days|r",
         Colored(mine.dps, group.dps), Short(mine.dps), mine.pct, mine.cpm, Time(mine.dur), TREES[mine.tree] or mine.tree,
         Short(group.dps), group.cpm, Time(group.dur), old and "ffa040" or "999999", data.generated, data.days))
+    if boss.key and mine.key and mine.key ~= boss.key then
+        frame.summary:SetText(frame.summary:GetText() .. string.format("  |cffffa040Top logs are +%d keys|r", boss.key))
+    end
     ShowLines(BuildLines(mine, group, boss))
 end
 
@@ -401,10 +558,10 @@ local function Build()
         PickGroup()
     end)
     Dropdown("Your kill", 338, 180, "kill", "No kills", Kills,
-        function(k) return string.format("%s  (%s)", k.date, Short(k.dps)) end, PickGroup)
+        function(k) return string.format("%s  %s(%s)", k.date, k.key and "+" .. k.key .. " " or "", Short(k.dps)) end, PickGroup)
     Dropdown("Compare with", 524, 178, "group", "", function() return GROUPS end, function(g)
         local b = Bosses()[state.boss]
-        local set = b and b.groups[g.key]
+        local set = b and GetGroup(b, b.mine[state.kill], g.key)
         return string.format("%s  (%d)", g.label, set and set.n or 0)
     end)
 
@@ -415,7 +572,7 @@ local function Build()
     frame.summary:SetSpacing(3)
 
     frame.tabs = {}
-    local tabs = { { "tips", "What to fix" }, { "damage", "Damage" }, { "casts", "Casts" }, { "buffs", "Buffs" }, { "progress", "Progress" }, { "all", "All bosses" } }
+    local tabs = { { "tips", "What to fix" }, { "damage", "Damage" }, { "casts", "Casts" }, { "buffs", "Buffs" }, { "build", "Build" }, { "opener", "Opener" }, { "progress", "Progress" }, { "all", "All bosses" } }
     local step = 692 / #tabs
     for i, t in ipairs(tabs) do
         local b = MakeButton(t[2], step - 6, function() state.tab = t[1]; frame.update:Hide(); Refresh() end)

@@ -3,9 +3,15 @@
   "ClassName": "DemonHunter",
   "SpecName": "Devourer",
   "ZoneId": 53,
-  "Difficulties": ["Mythic", "Heroic"],
+  "Difficulties": [
+    "Mythic",
+    "Mythic+",
+    "Heroic"
+  ],
   "Days": 14,
   "TopCount": 100,
   "MyKills": 10,
-  "OnlyBosses": []
+  "OnlyBosses": [],
+  "KeysTopCount": 30,
+  "SettingsVersion": 2
 }

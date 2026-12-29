@@ -33,7 +33,7 @@ try {
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`" -Auto"
     $trigger = New-ScheduledTaskTrigger -Daily -At $at
     # If the PC was off at that time, it runs once the PC is back on.
-    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 3)
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 12)
     [void](Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Settings $settings -Description 'Downloads new Warcraft Logs data for the Devourer Compare addon.')
     Write-Host "Automatic update is now ON, every day at $text." -ForegroundColor Green
     Write-Host 'Run this file again to turn it off.'

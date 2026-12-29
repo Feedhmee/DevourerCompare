@@ -29,7 +29,9 @@ NOTES
 - Settings are in %LOCALAPPDATA%\DevourerCompare\config.json (created on the
   first run). Logs are in the DevourerCompare_Data addon. Updates keep both. To download only some bosses:
   "OnlyBosses": ["Nek'zali the Soulcoiler", "The Coiled Altar"]
-- Mythic is downloaded first, then Heroic. To download only Mythic, add or change
-  this line in config.json: "Difficulties": ["Mythic"],
+- Every boss first gets 25 logs, then the rest up to 100. The order is Mythic,
+  Mythic+, Heroic. To leave something out, change this line in config.json:
+  "Difficulties": ["Mythic", "Mythic+", "Heroic"]  and add  "SettingsVersion": 2
+- Mythic+ compares your runs with 30 top logs of the same key level.
 - After a big patch, WoW may call the addon out of date. Tick
   "Load out of date AddOns" in the AddOns list.
