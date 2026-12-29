@@ -1,0 +1,27 @@
+DEVOURER COMPARE
+
+INSTALL
+1. Copy the DevourerCompare folder into:
+   World of Warcraft\_retail_\Interface\AddOns
+2. Log in at https://www.warcraftlogs.com/api/clients and click Create Client.
+   Name: anything. Redirect URL: http://localhost
+   Leave "Public Client" unticked if you see it.
+3. Open DevourerCompare\Updater and double-click Update.bat.
+   Paste the Client ID and Client Secret. You only do this once.
+4. Start WoW (or type /reload) and type /dvc
+
+UPDATE LATER
+Run Update.bat again, then type /reload. Logs it already has are not downloaded again.
+
+NOTES
+- The first run can take a while. Warcraft Logs has an hourly limit; if it is
+  reached the updater waits and then continues.
+- Your secret is encrypted by Windows in %LOCALAPPDATA%\DevourerCompare.
+  It is never written into the addon folder.
+- Rankings list only each player's best kill. If someone's best kill is older
+  than 14 days, their newer, lower kills are not included.
+- Settings are in %LOCALAPPDATA%\DevourerCompare\config.json (created on the
+  first run). Logs are in the DevourerCompare_Data addon. Updates keep both. To download only some bosses:
+  "OnlyBosses": ["Nek'zali the Soulcoiler", "The Coiled Altar"]
+- After a big patch, WoW may call the addon out of date. Tick
+  "Load out of date AddOns" in the AddOns list.

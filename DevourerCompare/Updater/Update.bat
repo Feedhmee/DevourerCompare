@@ -1,0 +1,5 @@
+@echo off
+title Devourer Compare updater
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Update.ps1"
+echo.
+pause

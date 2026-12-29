@@ -1,0 +1,265 @@
+-- Devourer Compare: shows log statistics saved by the updater.
+-- It reads no live combat data, so Midnight's combat addon limits don't apply.
+local GROUPS = {
+    { key = "ALL", label = "Top logs" }, { key = "T10", label = "Top 10" },
+    { key = "ANN", label = "Annihilator" }, { key = "SCAR", label = "Void-Scarred" },
+}
+local TREES = { ANN = "Annihilator", SCAR = "Void-Scarred", OTHER = "Unknown build" }
+local CORE_BUFFS = { ["Void Metamorphosis"] = true, ["Feast of Souls"] = true }
+local ROW, WIDTH = 20, 600
+local state = { boss = 1, kill = 1, group = 1, tab = "tips" }
+local frame, rows, Refresh = nil, {}, nil
+
+local function Short(n)
+    n = n or 0
+    if n >= 1e6 then return string.format("%.2fm", n / 1e6) end
+    if n >= 1000 then return string.format("%.1fk", n / 1000) end
+    return string.format("%.0f", n)
+end
+local function Time(s) return string.format("%d:%02d", math.floor(s / 60), math.floor(s % 60)) end
+local function Colored(mine, top)
+    if top <= 0 then return "ffffff" end
+    local r = mine / top
+    if r >= 0.95 then return "40ff40" elseif r >= 0.8 then return "ffd100" end
+    return "ff5050"
+end
+local function IsDamagePotion(name)
+    return name:find("Potion") and not name:find("Heal") and not name:find("Mana")
+end
+
+local function Current()
+    local data = DevourerCompareData
+    if not data or not data.bosses or #data.bosses == 0 then return end
+    local boss = data.bosses[state.boss]
+    return data, boss, boss.mine[state.kill], boss.groups[GROUPS[state.group].key]
+end
+
+-- Biggest differences first, scored by the damage or uptime behind them.
+local function BuildTips(mine, group)
+    local tips = {}
+    local function Add(score, text) tips[#tips + 1] = { score = score, text = text } end
+    if mine.cpm < group.cpm * 0.9 then
+        Add(1e9, string.format("Cast more: %.1f casts per minute, top players do %.1f.", mine.cpm, group.cpm))
+    end
+    for name, a in pairs(group.ab) do
+        local m = mine.ab[name]
+        if IsDamagePotion(name) then
+            -- handled below, because players use different potions
+        elseif not m and a.u >= 60 and a.d > group.dps * 0.02 then
+            Add(a.d * 2, string.format("%s: %d%% of these players use it (%s DPS). You did no damage with it. Check your talents.", name, a.u, Short(a.d)))
+        elseif m and a.u >= 60 and a.c >= 0.5 and m.c < a.c * 0.8 and a.d > group.dps * 0.02 then
+            Add(math.max(a.d - m.d, 1), string.format("%s: %.1f casts per minute, top players do %.1f.", name, m.c, a.c))
+        elseif m and a.u >= 60 and a.d - m.d > group.dps * 0.03 then
+            Add(a.d - m.d, string.format("%s: %s less DPS than top players (%s, they do %s).", name, Short(a.d - m.d), Short(m.d), Short(a.d)))
+        end
+    end
+    for name in pairs(CORE_BUFFS) do
+        local b = group.bu[name]
+        local have = mine.bu[name] or 0
+        if b and have < b.p - 5 then
+            Add(group.dps * (b.p - have) / 100, string.format("%s: active %.0f%% of the fight, top players %.0f%%.", name, have, b.p))
+        end
+    end
+    local theirs, yours = 0, false
+    for name, a in pairs(group.ab) do if IsDamagePotion(name) and a.c > 0 then theirs = theirs + a.u end end
+    for name, a in pairs(mine.ab) do if IsDamagePotion(name) and a.c > 0 then yours = true end end
+    if theirs >= 60 and not yours then Add(group.dps * 0.05, "You used no damage potion on this kill.") end
+    table.sort(tips, function(a, b) if a.score == b.score then return a.text < b.text end return a.score > b.score end)
+    return tips
+end
+
+local function SortedNames(a, b, value)
+    local names, seen = {}, {}
+    for _, t in ipairs({ a, b }) do
+        for name in pairs(t) do if not seen[name] then seen[name] = true; names[#names + 1] = name end end
+    end
+    table.sort(names, function(x, y)
+        local vx, vy = value(x), value(y)
+        if vx == vy then return x < y end
+        return vx > vy
+    end)
+    return names
+end
+
+local function BuildLines(mine, group)
+    local L = {}
+    local function Line(a, b, c, d) L[#L + 1] = { a, b, c, d } end
+    if state.tab == "tips" then
+        local tips = BuildTips(mine, group)
+        if #tips == 0 then Line("|cff40ff40No big differences. Nice.|r") end
+        for i = 1, math.min(12, #tips) do Line(i .. ". " .. tips[i].text) end
+    elseif state.tab == "buffs" then
+        Line("|cffffd100Buff|r", "|cffffd100You|r", "|cffffd100Top|r", "|cffffd100Used by|r")
+        for _, name in ipairs(SortedNames(group.bu, {}, function(n) return group.bu[n].p end)) do
+            local g, m = group.bu[name], mine.bu[name] or 0
+            Line(name, string.format("|cff%s%.0f%%|r", Colored(m, g.p), m), string.format("%.0f%%", g.p), string.format("%.0f%%", g.u))
+        end
+    else
+        local field = state.tab == "casts" and "c" or "d"
+        local function fmt(v) return field == "c" and string.format("%.1f", v) or Short(v) end
+        Line("|cffffd100Ability|r", "|cffffd100You|r", "|cffffd100Top|r", "|cffffd100Used by|r")
+        local function value(n) return math.max(group.ab[n] and group.ab[n][field] or 0, mine.ab[n] and mine.ab[n][field] or 0) end
+        for _, name in ipairs(SortedNames(group.ab, mine.ab, value)) do
+            if value(name) > 0 then
+                local g = group.ab[name] or { c = 0, d = 0, u = 0 }
+                local m = mine.ab[name] or { c = 0, d = 0 }
+                Line(name, string.format("|cff%s%s|r", Colored(m[field], g[field]), fmt(m[field])), fmt(g[field]), string.format("%.0f%%", g.u))
+            end
+        end
+    end
+    return L
+end
+
+local function GetRow(i)
+    if rows[i] then return rows[i] end
+    local r = CreateFrame("Frame", nil, frame.content)
+    r:SetWidth(WIDTH)
+    local x = { 6, 300, 400, 500 }
+    for c = 1, 4 do
+        local fs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        fs:SetPoint("TOPLEFT", x[c], -3)
+        fs:SetJustifyH("LEFT")
+        r[c] = fs
+    end
+    r.bg = r:CreateTexture(nil, "BACKGROUND")
+    r.bg:SetAllPoints()
+    r.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.05 or 0)
+    rows[i] = r
+    return r
+end
+
+local function ShowLines(lines)
+    local y = 0
+    for i, line in ipairs(lines) do
+        local r = GetRow(i)
+        r[1]:SetWidth(line[2] and 285 or WIDTH - 12)
+        for c = 1, 4 do r[c]:SetText(line[c] or "") end
+        local h = math.max(ROW, r[1]:GetStringHeight() + 8)
+        r:SetHeight(h)
+        r:ClearAllPoints()
+        r:SetPoint("TOPLEFT", 0, -y)
+        r:Show()
+        y = y + h
+    end
+    for i = #lines + 1, #rows do rows[i]:Hide() end
+    frame.content:SetHeight(math.max(y, 1))
+    frame.scroll:SetVerticalScroll(0)
+end
+
+function Refresh()
+    local data, boss, mine, group = Current()
+    if not data then
+        frame.summary:SetText("")
+        ShowLines({ { "No data yet. Close this, run Update.bat in the addon's Updater folder, then type /reload." } })
+        return
+    end
+    frame.boss.text:SetText(boss.name)
+    frame.kill.text:SetText(mine and string.format("%s  (%s)", mine.date, Short(mine.dps)) or "No kills")
+    frame.group.text:SetText(GROUPS[state.group].label .. (group and "  (" .. group.n .. ")" or "  (0)"))
+    for key, b in pairs(frame.tabs) do b:SetEnabled(key ~= state.tab) end
+    if not mine or not group then
+        frame.summary:SetText("")
+        ShowLines({ { not mine and "You have no logged kill on this boss with this spec."
+            or string.format("No top logs with this build in the last %d days. Try another group.", data.days) } })
+        return
+    end
+    frame.summary:SetText(string.format(
+        "You: |cff%s%s DPS|r, %.0f percentile, %.1f casts/min, %s, %s\nTop: %s DPS, %.1f casts/min, %s average fight   |cff999999Updated %s, last %d days|r",
+        Colored(mine.dps, group.dps), Short(mine.dps), mine.pct, mine.cpm, Time(mine.dur), TREES[mine.tree] or mine.tree,
+        Short(group.dps), group.cpm, Time(group.dur), data.generated, data.days))
+    ShowLines(BuildLines(mine, group))
+end
+
+-- Compare with your own hero tree when enough top players use it.
+local function PickGroup()
+    local _, boss, mine = Current()
+    state.group = 1
+    if not mine then return end
+    for i, g in ipairs(GROUPS) do
+        if g.key == mine.tree and boss.groups[g.key] and boss.groups[g.key].n >= 3 then state.group = i end
+    end
+end
+
+local function Cycle(field, count, delta, after)
+    if count < 1 then return end
+    state[field] = (state[field] - 1 + delta) % count + 1
+    if after then after() end
+    Refresh()
+end
+
+local function Selector(label, x, width, step)
+    local s = CreateFrame("Frame", nil, frame)
+    s:SetSize(width, 40)
+    s:SetPoint("TOPLEFT", x, -32)
+    local cap = s:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    cap:SetPoint("TOP")
+    cap:SetText(label)
+    for _, side in ipairs({ -1, 1 }) do
+        local b = CreateFrame("Button", nil, s, "UIPanelButtonTemplate")
+        b:SetSize(22, 22)
+        b:SetPoint(side < 0 and "BOTTOMLEFT" or "BOTTOMRIGHT")
+        b:SetText(side < 0 and "<" or ">")
+        b:SetScript("OnClick", function() step(side) end)
+    end
+    s.text = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    s.text:SetPoint("BOTTOMLEFT", 24, 5)
+    s.text:SetPoint("BOTTOMRIGHT", -24, 5)
+    s.text:SetWordWrap(false)
+    return s
+end
+
+local function Build()
+    frame = CreateFrame("Frame", "DevourerCompareFrame", UIParent, "BasicFrameTemplateWithInset")
+    frame:SetSize(660, 560)
+    frame:SetPoint("CENTER")
+    frame:SetFrameStrata("HIGH")
+    frame:SetClampedToScreen(true)
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving)
+    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    tinsert(UISpecialFrames, "DevourerCompareFrame") -- Escape closes it
+    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    title:SetPoint("TOP", 0, -5)
+    title:SetText("Devourer Compare")
+
+    local function Bosses() return DevourerCompareData and DevourerCompareData.bosses or {} end
+    local function Kills() local b = Bosses()[state.boss]; return b and #b.mine or 0 end
+    frame.boss = Selector("Boss", 16, 210, function(d) Cycle("boss", #Bosses(), d, function() state.kill = 1; PickGroup() end) end)
+    frame.kill = Selector("Your kill", 236, 200, function(d) Cycle("kill", Kills(), d, PickGroup) end)
+    frame.group = Selector("Compare with", 446, 198, function(d) Cycle("group", #GROUPS, d) end)
+
+    frame.summary = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    frame.summary:SetPoint("TOPLEFT", 18, -82)
+    frame.summary:SetWidth(624)
+    frame.summary:SetJustifyH("LEFT")
+    frame.summary:SetSpacing(3)
+
+    frame.tabs = {}
+    for i, t in ipairs({ { "tips", "What to fix" }, { "damage", "Damage (DPS)" }, { "casts", "Casts per min" }, { "buffs", "Buff uptime" } }) do
+        local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+        b:SetSize(150, 24)
+        b:SetPoint("TOPLEFT", 16 + (i - 1) * 157, -120)
+        b:SetText(t[2])
+        b:SetScript("OnClick", function() state.tab = t[1]; Refresh() end)
+        frame.tabs[t[1]] = b
+    end
+
+    frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
+    frame.scroll:SetPoint("TOPLEFT", 16, -152)
+    frame.scroll:SetPoint("BOTTOMRIGHT", -34, 14)
+    frame.content = CreateFrame("Frame", nil, frame.scroll)
+    frame.content:SetSize(WIDTH, 1)
+    frame.scroll:SetScrollChild(frame.content)
+    frame:Hide()
+end
+
+function DevourerCompare_Toggle()
+    if not frame then Build(); PickGroup() end
+    if frame:IsShown() then frame:Hide() else frame:Show(); Refresh() end
+end
+
+SLASH_DEVOURERCOMPARE1 = "/dvc"
+SLASH_DEVOURERCOMPARE2 = "/devourercompare"
+SlashCmdList.DEVOURERCOMPARE = DevourerCompare_Toggle
