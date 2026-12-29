@@ -151,7 +151,7 @@ function Refresh()
     for _, menu in ipairs(frame.menus) do menu:GenerateMenu() end -- updates the shown choice
     if not data then
         frame.summary:SetText("")
-        ShowLines({ { "No data yet. Close this, run Update.bat in the addon's Updater folder, then type /reload." } })
+        ShowLines({ { "No data yet. Click Get new logs below." } })
         return
     end
     for key, b in pairs(frame.tabs) do b:SetEnabled(key ~= state.tab) end
@@ -161,10 +161,11 @@ function Refresh()
             or string.format("No top logs with this build in the last %d days. Try another group.", data.days) } })
         return
     end
+    local old = data.stamp and time() - data.stamp > 3 * 86400 -- orange once older than 3 days
     frame.summary:SetText(string.format(
-        "You: |cff%s%s DPS|r, %.0f percentile, %.1f casts/min, %s, %s\nTop: %s DPS, %.1f casts/min, %s average fight   |cff999999Updated %s, last %d days|r",
+        "You: |cff%s%s DPS|r, %.0f percentile, %.1f casts/min, %s, %s\nTop: %s DPS, %.1f casts/min, %s average fight   |cff%sUpdated %s, last %d days|r",
         Colored(mine.dps, group.dps), Short(mine.dps), mine.pct, mine.cpm, Time(mine.dur), TREES[mine.tree] or mine.tree,
-        Short(group.dps), group.cpm, Time(group.dur), data.generated, data.days))
+        Short(group.dps), group.cpm, Time(group.dur), old and "ffa040" or "999999", data.generated, data.days))
     ShowLines(BuildLines(mine, group))
 end
 
@@ -201,6 +202,50 @@ local function Dropdown(title, x, width, field, empty, items, label, after)
         end
     end)
     frame.menus[#frame.menus + 1] = d
+end
+
+-- Addons can't start programs, so this hands over the updater's path to paste into Windows' Run box.
+local function BuildUpdatePanel()
+    local p = CreateFrame("Frame", nil, frame)
+    p:SetPoint("TOPLEFT", 12, -112)
+    p:SetPoint("BOTTOMRIGHT", -12, 46)
+    p:SetFrameLevel(frame:GetFrameLevel() + 50)
+    p:EnableMouse(true)
+    local bg = p:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.06, 0.05, 0.08, 1)
+    p.text = p:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    p.text:SetPoint("TOPLEFT", 16, -20)
+    p.text:SetWidth(590)
+    p.text:SetJustifyH("LEFT")
+    p.text:SetSpacing(6)
+    local box = CreateFrame("EditBox", nil, p, "InputBoxTemplate")
+    box:SetSize(584, 24)
+    box:SetPoint("TOPLEFT", 22, -160)
+    box:SetAutoFocus(false)
+    box:SetScript("OnEscapePressed", function() p:Hide() end)
+    box:SetScript("OnTextChanged", function(self, user)
+        if user then self:SetText(p.path or ""); self:HighlightText() end -- keep the path intact
+    end)
+    p.box = box
+    p:SetScript("OnShow", function()
+        local data = DevourerCompareData
+        p.path = data and data.updater and ('"' .. data.updater .. '"')
+        if p.path then
+            p.text:SetText("1. Press Ctrl+C to copy the line below.\n2. Press Windows+R, then Ctrl+V and Enter. The updater opens."
+                .. "\n3. When it says Ready or Done, click Load new logs here.")
+            box:Show()
+            box:SetText(p.path)
+            box:SetFocus()
+            box:HighlightText()
+        else
+            p.text:SetText("Run Update.bat once from this folder in your WoW installation:"
+                .. "\n_retail_\\Interface\\AddOns\\DevourerCompare\\Updater\n\nAfter that, this page gives you a shortcut to copy.")
+            box:Hide()
+        end
+    end)
+    p:Hide()
+    return p
 end
 
 local function Build()
@@ -248,16 +293,28 @@ local function Build()
         b:SetSize(150, 24)
         b:SetPoint("TOPLEFT", 16 + (i - 1) * 157, -120)
         b:SetText(t[2])
-        b:SetScript("OnClick", function() state.tab = t[1]; Refresh() end)
+        b:SetScript("OnClick", function() state.tab = t[1]; frame.update:Hide(); Refresh() end)
         frame.tabs[t[1]] = b
     end
 
     frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
     frame.scroll:SetPoint("TOPLEFT", 16, -152)
-    frame.scroll:SetPoint("BOTTOMRIGHT", -34, 14)
+    frame.scroll:SetPoint("BOTTOMRIGHT", -34, 46)
     frame.content = CreateFrame("Frame", nil, frame.scroll)
     frame.content:SetSize(WIDTH, 1)
     frame.scroll:SetScrollChild(frame.content)
+
+    frame.update = BuildUpdatePanel()
+    local get = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    get:SetSize(150, 24)
+    get:SetPoint("BOTTOMLEFT", 16, 14)
+    get:SetText("Get new logs")
+    get:SetScript("OnClick", function() frame.update:SetShown(not frame.update:IsShown()) end)
+    local load = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    load:SetSize(150, 24)
+    load:SetPoint("LEFT", get, "RIGHT", 7, 0)
+    load:SetText("Load new logs")
+    load:SetScript("OnClick", function() ReloadUI() end)
     frame:Hide()
 end
 
