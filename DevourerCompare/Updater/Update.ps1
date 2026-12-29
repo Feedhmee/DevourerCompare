@@ -15,6 +15,8 @@ $CacheDir = Join-Path $StateDir 'cache'
 $DataDir = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'DevourerCompare_Data'
 $ConfigFile = Join-Path $StateDir 'config.json'
 $script:Token = $null
+# Outside the form, a second effect with the same name counts the souls needed to enter it.
+$MetaCounter = 1225789
 
 # Two updaters at once would only use up the hourly limit twice as fast.
 $Mutex = New-Object Threading.Mutex($false, 'DevourerCompareUpdater')
@@ -147,13 +149,13 @@ function Read-Tables($Logs) {
         foreach ($e in @($rep.dmg.data.entries))  { if ($e -and $e.name) { $dmg[$e.name]  = [double]$dmg[$e.name] + [double]$e.total } }
         foreach ($e in @($rep.cast.data.entries)) { if ($e -and $e.name) { $cast[$e.name] = [double]$cast[$e.name] + [double]$e.total } }
         foreach ($e in @($rep.buff.data.auras)) {
-            if ($e -and $e.name) {
+            if ($e -and $e.name -and $e.guid -ne $MetaCounter) {
                 $pct = [Math]::Min(100, [double]$e.totalUptime / 10 / $l.dur)
                 if ($pct -gt [double]$buff[$e.name]) { $buff[$e.name] = $pct }
             }
         }
         if ($dmg.Count -eq 0) { continue }
-        $out = @{ dur = $l.dur; tree = (Get-Tree $dmg); dmg = $dmg; cast = $cast; buff = $buff }
+        $out = @{ v = 2; dur = $l.dur; tree = (Get-Tree $dmg); dmg = $dmg; cast = $cast; buff = $buff }
         [IO.File]::WriteAllText((Get-CachePath $l), (ConvertTo-Json $out -Depth 5 -Compress), $Utf8)
     }
 }
@@ -239,7 +241,7 @@ function Add-Extra($Logs) {
     }
 }
 
-function Get-MetaPath($Log) { return (Get-CachePath $Log).Replace('.json', '_meta.json') }
+function Get-MetaPath($Log) { return (Get-CachePath $Log).Replace('.json', '_meta2.json') }
 
 # What was cast during Void Metamorphosis. Needs every cast of the fight, so only for a few logs per boss.
 function Read-Meta($Logs) {
@@ -257,8 +259,7 @@ function Read-Meta($Logs) {
         $t0 = [double]@($rep.fights)[0].startTime
         $t1 = [double]@($rep.fights)[0].endTime
         if ($t1 -le $t0) { continue }
-        # Several effects can share the name. The longest one is the form itself, as on the Buffs page.
-        $aura = @($rep.buff.data.auras) | Where-Object { $_ -and $_.name -eq 'Void Metamorphosis' } | Sort-Object { -[double]$_.totalUptime } | Select-Object -First 1
+        $aura = @($rep.buff.data.auras) | Where-Object { $_ -and $_.name -eq 'Void Metamorphosis' -and $_.guid -ne $MetaCounter } | Sort-Object { -[double]$_.totalUptime } | Select-Object -First 1
         if ($aura -and -not $aura.bands) { continue }
         $times = @(); $ms = 0.0
         if ($aura) {
@@ -310,14 +311,24 @@ function Invoke-Batched($Logs, [int]$Size, [string]$Step) {
     if ($Logs.Count) { Write-Host '' }
 }
 
+# Logs saved before 1.7.1 hold the longer of the form and its soul counter. Devour is only cast in the form,
+# so with few Devours the saved uptime may be the counter's, and the log has to be read again.
+function Test-OldUptime($Stats) {
+    return -not $Stats.v -and $Stats.buff.'Void Metamorphosis' -and [double]$Stats.cast.Devour -lt 1.5 * [double]$Stats.cast.Consume
+}
+
+function Read-Saved($Log) {
+    $p = Get-CachePath $Log
+    if (Test-Path $p) { $Log.stats = ConvertFrom-BigJson ([IO.File]::ReadAllText($p, $Utf8)) }
+}
+
 function Get-LogData($Logs) {
-    $todo = @($Logs | Where-Object { -not (Test-Path (Get-CachePath $_)) })
+    foreach ($l in $Logs) { Read-Saved $l }
+    $todo = @($Logs | Where-Object { -not $_.stats -or (Test-OldUptime $_.stats) })
     Invoke-Batched $todo 10 'Resolve-Actors'
     Invoke-Batched @($todo | Where-Object { $_.sid }) 4 'Read-Tables'
-    foreach ($l in $Logs) {
-        $p = Get-CachePath $l
-        if (Test-Path $p) { $l.stats = ConvertFrom-BigJson ([IO.File]::ReadAllText($p, $Utf8)); $l }
-    }
+    foreach ($l in $todo) { Read-Saved $l }
+    foreach ($l in $Logs) { if ($l.stats) { $l } }
 }
 
 function Num($v) { return ([double]$v).ToString('0.##', $Inv) }
