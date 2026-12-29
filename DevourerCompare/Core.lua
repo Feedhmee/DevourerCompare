@@ -151,12 +151,12 @@ end
 function Refresh()
     local data, _, mine, group = Current()
     for _, menu in ipairs(frame.menus) do menu:GenerateMenu() end -- updates the shown choice
+    for key, b in pairs(frame.tabs) do b:SetSelected(key == state.tab) end
     if not data then
         frame.summary:SetText("")
         ShowLines({ { "No " .. DIFFS[state.diff].label .. " data yet. Click Get new logs below." } })
         return
     end
-    for key, b in pairs(frame.tabs) do b:SetEnabled(key ~= state.tab) end
     if not mine or not group then
         frame.summary:SetText("")
         ShowLines({ { not mine and "You have no logged kill on this boss with this spec."
@@ -184,6 +184,30 @@ end
 
 local function Kills() local b = Bosses()[state.boss]; return b and b.mine or {} end
 
+-- UI addons often restyle buttons as black on black, so these draw their own background.
+local function MakeButton(text, width, onClick)
+    local b = CreateFrame("Button", nil, frame)
+    b:SetSize(width, 24)
+    local edge = b:CreateTexture(nil, "BACKGROUND")
+    edge:SetAllPoints()
+    edge:SetColorTexture(0.45, 0.35, 0.65, 1)
+    b.fill = b:CreateTexture(nil, "BORDER")
+    b.fill:SetPoint("TOPLEFT", 1, -1)
+    b.fill:SetPoint("BOTTOMRIGHT", -1, 1)
+    b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    b.label:SetPoint("CENTER")
+    b.label:SetText(text)
+    local hover = b:CreateTexture(nil, "HIGHLIGHT")
+    hover:SetAllPoints()
+    hover:SetColorTexture(1, 1, 1, 0.12)
+    function b:SetSelected(on)
+        if on then self.fill:SetColorTexture(0.36, 0.22, 0.58, 1) else self.fill:SetColorTexture(0.16, 0.13, 0.22, 1) end
+    end
+    b:SetSelected(false)
+    b:SetScript("OnClick", onClick)
+    return b
+end
+
 -- A labelled dropdown. items() returns the current list, label(item) its text.
 local function Dropdown(title, x, width, field, empty, items, label, after)
     local cap = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -209,7 +233,7 @@ end
 -- Addons can't start programs, so this hands over the updater's path to paste into Windows' Run box.
 local function BuildUpdatePanel()
     local p = CreateFrame("Frame", nil, frame)
-    p:SetPoint("TOPLEFT", 12, -112)
+    p:SetPoint("TOPLEFT", 12, -150)
     p:SetPoint("BOTTOMRIGHT", -12, 46)
     p:SetFrameLevel(frame:GetFrameLevel() + 50)
     p:EnableMouse(true)
@@ -223,7 +247,7 @@ local function BuildUpdatePanel()
     p.text:SetSpacing(6)
     local box = CreateFrame("EditBox", nil, p, "InputBoxTemplate")
     box:SetSize(644, 24)
-    box:SetPoint("TOPLEFT", 22, -160)
+    box:SetPoint("TOPLEFT", 22, -110)
     box:SetAutoFocus(false)
     box:SetScript("OnEscapePressed", function() p:Hide() end)
     box:SetScript("OnTextChanged", function(self, user)
@@ -298,11 +322,8 @@ local function Build()
 
     frame.tabs = {}
     for i, t in ipairs({ { "tips", "What to fix" }, { "damage", "Damage (DPS)" }, { "casts", "Casts per min" }, { "buffs", "Buff uptime" } }) do
-        local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-        b:SetSize(164, 24)
+        local b = MakeButton(t[2], 164, function() state.tab = t[1]; frame.update:Hide(); Refresh() end)
         b:SetPoint("TOPLEFT", 16 + (i - 1) * 172, -120)
-        b:SetText(t[2])
-        b:SetScript("OnClick", function() state.tab = t[1]; frame.update:Hide(); Refresh() end)
         frame.tabs[t[1]] = b
     end
 
@@ -314,16 +335,9 @@ local function Build()
     frame.scroll:SetScrollChild(frame.content)
 
     frame.update = BuildUpdatePanel()
-    local get = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    get:SetSize(150, 24)
+    local get = MakeButton("Get new logs", 164, function() frame.update:SetShown(not frame.update:IsShown()) end)
     get:SetPoint("BOTTOMLEFT", 16, 14)
-    get:SetText("Get new logs")
-    get:SetScript("OnClick", function() frame.update:SetShown(not frame.update:IsShown()) end)
-    local load = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    load:SetSize(150, 24)
-    load:SetPoint("LEFT", get, "RIGHT", 7, 0)
-    load:SetText("Load new logs")
-    load:SetScript("OnClick", function() ReloadUI() end)
+    MakeButton("Load new logs", 164, function() ReloadUI() end):SetPoint("LEFT", get, "RIGHT", 8, 0)
     frame:Hide()
 end
 
