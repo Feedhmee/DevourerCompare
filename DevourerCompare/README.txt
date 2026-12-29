@@ -13,6 +13,12 @@ INSTALL
 UPDATE LATER
 Run Update.bat again, then type /reload. Logs it already has are not downloaded again.
 
+AUTOMATIC UPDATE (optional)
+Double-click Updater\AutoUpdate.bat and choose a time. Windows then downloads new
+logs once a day in the background. Run the same file again to turn it off, and do
+that before you uninstall the addon. The last result is in
+%LOCALAPPDATA%\DevourerCompare\auto.log
+
 NOTES
 - The first run can take a while. Warcraft Logs has an hourly limit; if it is
   reached the updater waits and then continues.

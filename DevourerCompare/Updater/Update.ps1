@@ -1,6 +1,6 @@
 # Devourer Compare updater. Works with the PowerShell built into Windows.
 # Downloads public log data from the official Warcraft Logs API and writes the DevourerCompare_Data addon
-param([string]$BaseUrl = 'https://www.warcraftlogs.com', [string]$StateDir = '', [int]$MaxPages = 20)
+param([string]$BaseUrl = 'https://www.warcraftlogs.com', [string]$StateDir = '', [int]$MaxPages = 20, [switch]$Auto)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -15,6 +15,12 @@ $CacheDir = Join-Path $StateDir 'cache'
 $DataDir = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'DevourerCompare_Data'
 $ConfigFile = Join-Path $StateDir 'config.json'
 $script:Token = $null
+
+# Two updaters at once would only use up the hourly limit twice as fast.
+$Mutex = New-Object Threading.Mutex($false, 'DevourerCompareUpdater')
+try { $free = $Mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $free = $true }
+if (-not $free) { Write-Host 'The updater is already running.' -ForegroundColor Yellow; exit 0 }
+if ($Auto) { try { [void](Start-Transcript -Path (Join-Path $StateDir 'auto.log') -Force) } catch { } }
 
 function ConvertFrom-BigJson([string]$Text) {
     # The normal converter in Windows PowerShell 5 refuses replies over 2 MB.
@@ -39,6 +45,7 @@ function Get-Credentials {
         $lines = [IO.File]::ReadAllLines($file)
         return New-Object Management.Automation.PSCredential($lines[0], (ConvertTo-SecureString $lines[1]))
     }
+    if ($Auto) { throw 'Run Update.bat once by hand to enter your Client ID and Secret.' }
     Write-Host ''
     Write-Host 'First-time setup: enter the client from https://www.warcraftlogs.com/api/clients' -ForegroundColor Cyan
     $id = (Read-Host 'Client ID').Trim()
