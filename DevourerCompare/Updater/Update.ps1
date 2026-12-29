@@ -239,6 +239,62 @@ function Add-Extra($Logs) {
     }
 }
 
+function Get-MetaPath($Log) { return (Get-CachePath $Log).Replace('.json', '_meta.json') }
+
+# What was cast during Void Metamorphosis. Needs every cast of the fight, so only for a few logs per boss.
+function Read-Meta($Logs) {
+    $q = ''
+    for ($i = 0; $i -lt $Logs.Count; $i++) {
+        $l = $Logs[$i]
+        $a = "fightIDs: [$($l.fight)], sourceID: $($l.sid)"
+        $q += " r$($i): reportData { report(code: `"$($l.code)`") { fights(fightIDs: [$($l.fight)]) { startTime endTime } buff: table(dataType: Buffs, $a) cast: table(dataType: Casts, $a) events(dataType: Casts, $a, limit: 10000) { data nextPageTimestamp } } }"
+    }
+    $d = Invoke-Wcl $q
+    for ($i = 0; $i -lt $Logs.Count; $i++) {
+        $l = $Logs[$i]
+        $rep = $d."r$i".report
+        if (-not $rep -or -not $rep.fights -or -not $rep.buff -or -not $rep.cast -or -not $rep.events -or $rep.events.nextPageTimestamp) { continue }
+        $t0 = [double]@($rep.fights)[0].startTime
+        $t1 = [double]@($rep.fights)[0].endTime
+        if ($t1 -le $t0) { continue }
+        # Several effects can share the name. The longest one is the form itself, as on the Buffs page.
+        $aura = @($rep.buff.data.auras) | Where-Object { $_ -and $_.name -eq 'Void Metamorphosis' } | Sort-Object { -[double]$_.totalUptime } | Select-Object -First 1
+        if ($aura -and -not $aura.bands) { continue }
+        $times = @(); $ms = 0.0
+        if ($aura) {
+            foreach ($w in @($aura.bands)) {
+                $from = [Math]::Max($t0, [double]$w.startTime)
+                $to = [Math]::Min($t1, [double]$w.endTime)
+                if ($to -gt $from) { $times += @{ from = $from; to = $to }; $ms += $to - $from }
+            }
+        }
+        $names = @{}
+        foreach ($e in @($rep.cast.data.entries)) { if ($e -and $e.guid) { $names["$($e.guid)"] = $e.name } }
+        $cast = @{}
+        foreach ($e in @($rep.events.data)) {
+            if (-not $e -or $e.type -ne 'cast' -or -not $names.ContainsKey("$($e.abilityGameID)")) { continue }
+            $t = [double]$e.timestamp
+            foreach ($w in $times) {
+                if ($t -ge $w.from -and $t -le $w.to) { $k = $names["$($e.abilityGameID)"]; $cast[$k] = [double]$cast[$k] + 1; break }
+            }
+        }
+        $out = @{ dur = ($t1 - $t0) / 1000; n = $times.Count; sec = $ms / 1000; cast = $cast }
+        [IO.File]::WriteAllText((Get-MetaPath $l), (ConvertTo-Json $out -Depth 5 -Compress), $Utf8)
+    }
+}
+
+function Add-Meta($Logs, [bool]$Download) {
+    if ($Download) {
+        $todo = @($Logs | Where-Object { -not (Test-Path (Get-MetaPath $_)) })
+        Invoke-Batched @($todo | Where-Object { -not $_.sid }) 10 'Resolve-Actors'
+        Invoke-Batched @($todo | Where-Object { $_.sid }) 3 'Read-Meta'
+    }
+    foreach ($l in $Logs) {
+        $p = Get-MetaPath $l
+        if (Test-Path $p) { $l.meta = ConvertFrom-BigJson ([IO.File]::ReadAllText($p, $Utf8)) }
+    }
+}
+
 function Invoke-Batched($Logs, [int]$Size, [string]$Step) {
     for ($i = 0; $i -lt $Logs.Count; $i += $Size) {
         $part = @($Logs[$i..([Math]::Min($i + $Size, $Logs.Count) - 1)])
@@ -248,7 +304,7 @@ function Invoke-Batched($Logs, [int]$Size, [string]$Step) {
             if ($code -eq 401 -or $code -eq 403) { throw }
             foreach ($one in $part) { try { & $Step @($one) } catch { Write-Host "  Skipped log $($one.code): $($_.Exception.Message)" -ForegroundColor DarkYellow } }
         }
-        $label = @{ 'Resolve-Actors' = 'Finding players'; 'Read-Tables' = 'Reading logs'; 'Read-Deaths' = 'Reading your deaths'; 'Read-Extra' = 'Reading talents, gear and openers' }[$Step]
+        $label = @{ 'Resolve-Actors' = 'Finding players'; 'Read-Tables' = 'Reading logs'; 'Read-Deaths' = 'Reading your deaths'; 'Read-Extra' = 'Reading talents, gear and openers'; 'Read-Meta' = 'Reading Void Metamorphosis casts' }[$Step]
         Write-Host ("`r  {0}: {1}/{2}   " -f $label, [Math]::Min($i + $Size, $Logs.Count), $Logs.Count) -NoNewline
     }
     if ($Logs.Count) { Write-Host '' }
@@ -315,6 +371,24 @@ function Get-ExtraLua($Extra) {
     return $o + '}'
 }
 
+# Averages of one or more logs. Rates count only the time inside Void Metamorphosis.
+function Get-MetaLua($Metas) {
+    $n = $Metas.Count
+    $share = 0.0; $times = 0.0; $len = 0.0; $cpm = 0.0; $c = @{}; $u = @{}
+    foreach ($x in $Metas) {
+        $share += 100 * [double]$x.sec / [double]$x.dur
+        $times += [double]$x.n
+        if ([double]$x.sec -le 0) { continue }
+        $len += [double]$x.sec / [double]$x.n
+        $min = [double]$x.sec / 60
+        $cpm += (SumOf $x.cast) / $min
+        foreach ($k in $x.cast.Keys) { $c[$k] = [double]$c[$k] + [double]$x.cast.$k / $min; $u[$k] = [double]$u[$k] + 1 }
+    }
+    $o = "{k=$n,sh=$(Num ($share/$n)),n=$(Num ($times/$n)),len=$(Num ($len/$n)),cpm=$(Num ($cpm/$n)),ab={"
+    foreach ($k in ($c.Keys | Sort-Object)) { $o += "[$(Str $k)]={c=$(Num ($c[$k]/$n)),u=$(Num (100*$u[$k]/$n))}," }
+    return $o + '}}'
+}
+
 # Recent top players with nearly the same item level and fight length.
 function Get-Similar($l, $Top) {
     foreach ($w in @(1, 0.2), @(2, 0.3)) {
@@ -340,6 +414,7 @@ function Get-MineLua($l) {
     $o += '}'
     if ($l.key) { $o += ",key=$($l.key)" }
     if ($l.extra) { $o += ',' + (Get-ExtraLua $l.extra) }
+    if ($l.meta) { $o += ',meta=' + (Get-MetaLua @($l.meta)) }
     if ($l.similar) { $o += ",close=$(if ($l.close) { 1 } else { 0 }),sim=" + (Get-GroupLua $l.similar) }
     return $o + '}'
 }
@@ -428,7 +503,20 @@ function Update-Boss($Job, [int]$Round) {
     $newest = @($mine | Select-Object -First 3)
     $best = @(@($ann | Select-Object -First 1) + @($scar | Select-Object -First 1) | Where-Object { $_ })
     Add-Extra @($newest + $best)
-    if ($Job.level -ne 'Keys') { foreach ($l in $newest) { $l.similar = @(Get-Similar $l $top) } }
+    $metaSets = [ordered]@{}
+    if ($Job.level -ne 'Keys') {
+        foreach ($l in $newest) { $l.similar = @(Get-Similar $l $top) }
+        # The best 5 of each hero tree the user played, or of both trees when one has too few logs.
+        foreach ($l in $newest) {
+            $tree = $l.stats.tree
+            $set = @($top | Where-Object { $_.stats.tree -eq $tree } | Select-Object -First 5)
+            if ($tree -eq 'OTHER' -or $set.Count -lt 3) { $tree = 'ALL'; $set = @($top | Select-Object -First 5) }
+            $metaSets[$tree] = $set
+        }
+        # Until all logs of a boss are there, only what an earlier run saved is used.
+        $need = @($newest) + @(foreach ($k in $metaSets.Keys) { $metaSets[$k] })
+        Add-Meta $need ($Round -eq 2 -or -not $Job.waiting)
+    }
 
     $groups = [ordered]@{ ALL = $top; T10 = @($top | Select-Object -First 10); ANN = $ann; SCAR = $scar }
     $g = ''
@@ -436,7 +524,12 @@ function Update-Boss($Job, [int]$Round) {
     $m = @($mine | ForEach-Object { Get-MineLua $_ }) -join ','
     $b = ''
     foreach ($l in $best) { if ($l.extra) { $b += "$($l.stats.tree)={name=$(Str $l.name),dps=$(Num $l.dps),$(Get-ExtraLua $l.extra)}," } }
-    $lua = "{id=$($enc.id),name=$(Str $enc.name)$(if ($Job.key) { ",key=$($Job.key)" }),groups={$g},best={$b},mine={$m}}"
+    $v = ''
+    foreach ($k in $metaSets.Keys) {
+        $set = @($metaSets[$k] | Where-Object { $_.meta -and [double]$_.meta.sec -gt 0 } | ForEach-Object { $_.meta })
+        if ($set.Count) { $v += "$k=$(Get-MetaLua $set)," }
+    }
+    $lua = "{id=$($enc.id),name=$(Str $enc.name)$(if ($Job.key) { ",key=$($Job.key)" }),groups={$g},best={$b},meta={$v},mine={$m}}"
     [IO.File]::WriteAllText((Get-BossFile $enc.id $Job.level), $lua, $Utf8)
     Save-Data
     Write-Host '  Ready in the addon' -ForegroundColor Green

@@ -10,6 +10,9 @@ local TREES = { ANN = "Annihilator", SCAR = "Void-Scarred", OTHER = "Unknown bui
 local CORE_BUFFS = { ["Void Metamorphosis"] = true, ["Feast of Souls"] = true }
 -- These hit under another spell's name, so the logs show their casts without damage.
 local HITS_AS_OTHER = { ["Reaper's Toll"] = true, ["Predator's Wake"] = true, ["Pierce the Veil"] = true }
+-- The most used pages have their own button, the rest are in the More pages dropdown.
+local TABS = { { "tips", "What to fix" }, { "damage", "Damage" }, { "casts", "Casts" }, { "buffs", "Buffs" } }
+local MORE = { { "meta", "Void Meta" }, { "build", "Build" }, { "opener", "Opener" }, { "progress", "Progress" }, { "all", "All bosses" } }
 local ROW, WIDTH = 20, 660
 local state = { diff = 1, boss = 1, kill = 1, group = 1, tab = "tips" }
 local frame, rows, Refresh = nil, {}, nil
@@ -297,6 +300,46 @@ local function OpenerPage(Line, boss, mine)
     end
 end
 
+-- Leaves out movement, defensives, potions and everything else that adds no real damage.
+local function DealsDamage(name, mine, group)
+    local dealt = math.max(group.ab[name] and group.ab[name].d or 0, mine.ab[name] and mine.ab[name].d or 0)
+    return dealt >= group.dps * 0.005 or HITS_AS_OTHER[name] or false
+end
+
+local function MetaPage(Line, boss, mine)
+    local you = mine.meta
+    local tree = boss.meta and boss.meta[mine.tree]
+    local top = tree or boss.meta and boss.meta.ALL
+    if state.diff == 3 then
+        Line("|cffffd100This page works for raid kills, not for Mythic+.|r")
+        return
+    elseif not you or not top then
+        Line("|cffffd100Nothing saved for this kill yet. This page works for your 3 newest raid kills on each boss.|r")
+        Line("Run the updater. A boss gets this page once all its logs are downloaded.")
+        return
+    end
+    local function Pct(v) return string.format("%.0f%%", v) end
+    local function Num1(v) return string.format("%.1f", v) end
+    local function Count(v) return (Num1(v):gsub("%.0$", "")) end
+    local function Sec(v) return string.format("%.0f s", v) end
+    local function Row(name, a, b, fmt) Line(name, string.format("|cff%s%s|r", Colored(a, b), fmt(a)), fmt(b)) end
+    Line("|cffffd100In Void Metamorphosis|r", "|cffffd100You|r", "|cffffd100Top|r")
+    Line(string.format("|cff999999Compared with the best %d players, %s|r", top.k, tree and TREES[mine.tree] or "both hero trees"))
+    Row("Share of the fight", you.sh, top.sh, Pct)
+    Line("Times entered", Count(you.n), Count(top.n)) -- depends on the fight length, so it has no color
+    Row("Average length", you.len, top.len, Sec)
+    Row("All casts per minute", you.cpm, top.cpm, Num1)
+    Line("|cffffd100Casts per minute inside it|r", "|cffffd100You|r", "|cffffd100Top|r", "|cffffd100Used by|r")
+    local _, group = BestGroup(boss, mine)
+    local function value(n) return math.max(top.ab[n] and top.ab[n].c or 0, you.ab[n] and you.ab[n].c or 0) end
+    for _, name in ipairs(SortedNames(top.ab, you.ab, value)) do
+        if group and DealsDamage(name, mine, group) then
+            local a, b = you.ab[name] and you.ab[name].c or 0, top.ab[name] or { c = 0, u = 0 }
+            Line(name, string.format("|cff%s%s|r", Colored(a, b.c), Num1(a)), Num1(b.c), Pct(b.u))
+        end
+    end
+end
+
 local function OverviewLines(Line)
     local rows, count, kills = {}, {}, 0
     for _, boss in ipairs(Bosses()) do
@@ -327,6 +370,7 @@ end
 local function BuildLines(mine, group, boss)
     local L = {}
     local function Line(a, b, c, d) L[#L + 1] = { a, b, c, d } end
+    if state.tab == "meta" then MetaPage(Line, boss, mine) return L end
     if state.tab == "build" then BuildPage(Line, boss, mine, group) return L end
     if state.tab == "opener" then OpenerPage(Line, boss, mine) return L end
     if state.tab == "progress" then ProgressLines(Line, boss, mine) return L end
@@ -347,9 +391,7 @@ local function BuildLines(mine, group, boss)
         Line("|cffffd100Ability|r", "|cffffd100You|r", "|cffffd100Top|r", "|cffffd100Used by|r")
         local function value(n) return math.max(group.ab[n] and group.ab[n][field] or 0, mine.ab[n] and mine.ab[n][field] or 0) end
         for _, name in ipairs(SortedNames(group.ab, mine.ab, value)) do
-            local dealt = math.max(group.ab[name] and group.ab[name].d or 0, mine.ab[name] and mine.ab[name].d or 0)
-            -- Leaves out movement, defensives, potions and everything else that adds no real damage.
-            if value(name) > 0 and (dealt >= group.dps * 0.005 or HITS_AS_OTHER[name]) then
+            if value(name) > 0 and DealsDamage(name, mine, group) then
                 local g = group.ab[name] or { c = 0, d = 0, u = 0 }
                 local m = mine.ab[name] or { c = 0, d = 0 }
                 Line(name, string.format("|cff%s%s|r", Colored(m[field], g[field]), fmt(m[field])), fmt(g[field]), string.format("%.0f%%", g.u))
@@ -581,13 +623,26 @@ local function Build()
     frame.summary:SetSpacing(3)
 
     frame.tabs = {}
-    local tabs = { { "tips", "What to fix" }, { "damage", "Damage" }, { "casts", "Casts" }, { "buffs", "Buffs" }, { "build", "Build" }, { "opener", "Opener" }, { "progress", "Progress" }, { "all", "All bosses" } }
-    local step = 692 / #tabs
-    for i, t in ipairs(tabs) do
+    local step = 692 / (#TABS + 1)
+    for i, t in ipairs(TABS) do
         local b = MakeButton(t[2], step - 6, function() state.tab = t[1]; frame.update:Hide(); Refresh() end)
         b:SetPoint("TOPLEFT", 16 + (i - 1) * step, -128)
         frame.tabs[t[1]] = b
     end
+    local more = CreateFrame("DropdownButton", nil, frame, "WowStyle1DropdownTemplate")
+    more:SetWidth(step - 6)
+    more:SetPoint("TOPLEFT", 16 + #TABS * step, -128)
+    more:SetDefaultText("More pages") -- shown while one of the buttons is active
+    more:SetupMenu(function(_, root)
+        for _, t in ipairs(MORE) do
+            root:CreateRadio(t[2], function(key) return state.tab == key end, function(key)
+                state.tab = key
+                frame.update:Hide()
+                Refresh()
+            end, t[1])
+        end
+    end)
+    frame.menus[#frame.menus + 1] = more
 
     frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
     frame.scroll:SetPoint("TOPLEFT", 16, -160)

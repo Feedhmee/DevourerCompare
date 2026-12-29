@@ -32,6 +32,8 @@ NOTES
 - Every boss first gets 25 logs, then the rest up to 100. The order is Mythic,
   Mythic+, Heroic. To leave something out, change this line in config.json:
   "Difficulties": ["Mythic", "Mythic+", "Heroic"]  and add  "SettingsVersion": 2
+- The Void Meta page (under More pages) compares your 3 newest raid kills per boss.
+  It appears once all logs of that boss are downloaded.
 - Mythic+ compares your runs with 30 top logs of the same key level.
 - After a big patch, WoW may call the addon out of date. Tick
   "Load out of date AddOns" in the AddOns list.
