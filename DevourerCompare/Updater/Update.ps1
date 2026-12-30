@@ -266,7 +266,7 @@ function Read-Meta($Logs) {
             foreach ($w in @($aura.bands)) {
                 $from = [Math]::Max($t0, [double]$w.startTime)
                 $to = [Math]::Min($t1, [double]$w.endTime)
-                if ($to -gt $from) { $times += @{ from = $from; to = $to }; $ms += $to - $from }
+                if ($to -gt $from) { $times += @{ from = $from; to = $to; c = New-Object Collections.ArrayList }; $ms += $to - $from }
             }
         }
         $names = @{}
@@ -276,22 +276,45 @@ function Read-Meta($Logs) {
             if (-not $e -or $e.type -ne 'cast' -or -not $names.ContainsKey("$($e.abilityGameID)")) { continue }
             $t = [double]$e.timestamp
             foreach ($w in $times) {
-                if ($t -ge $w.from -and $t -le $w.to) { $k = $names["$($e.abilityGameID)"]; $cast[$k] = [double]$cast[$k] + 1; break }
+                if ($t -ge $w.from -and $t -le $w.to) {
+                    $k = $names["$($e.abilityGameID)"]
+                    $cast[$k] = [double]$cast[$k] + 1
+                    [void]$w.c.Add([Math]::Round(($t - $w.from) / 1000, 1)); [void]$w.c.Add($k)
+                    break
+                }
             }
         }
-        $out = @{ dur = ($t1 - $t0) / 1000; n = $times.Count; sec = $ms / 1000; cast = $cast }
+        # The order of casts in each Metamorphosis: seconds since it started, then the spell, and so on.
+        $seq = @(foreach ($w in $times) { @{ at = ($w.from - $t0) / 1000; len = ($w.to - $w.from) / 1000; c = @($w.c) } })
+        $out = @{ dur = ($t1 - $t0) / 1000; n = $times.Count; sec = $ms / 1000; cast = $cast; seq = $seq }
         [IO.File]::WriteAllText((Get-MetaPath $l), (ConvertTo-Json $out -Depth 5 -Compress), $Utf8)
     }
 }
 
-function Add-Meta($Logs) {
-    $todo = @($Logs | Where-Object { -not (Test-Path (Get-MetaPath $_)) })
+# Logs saved before 1.8.0 have no order of casts. Only those in $WithOrder are read again for it.
+function Add-Meta($Logs, $WithOrder) {
+    foreach ($l in $Logs) { Read-SavedMeta $l }
+    $todo = @($Logs | Where-Object { -not $_.meta }) + @($WithOrder | Where-Object { $_.meta -and $null -eq $_.meta.seq })
     Invoke-Batched @($todo | Where-Object { -not $_.sid }) 10 'Resolve-Actors'
     Invoke-Batched @($todo | Where-Object { $_.sid }) 3 'Read-Meta'
-    foreach ($l in $Logs) {
-        $p = Get-MetaPath $l
-        if (Test-Path $p) { $l.meta = ConvertFrom-BigJson ([IO.File]::ReadAllText($p, $Utf8)) }
+    foreach ($l in $todo) { Read-SavedMeta $l }
+}
+
+function Read-SavedMeta($Log) {
+    $p = Get-MetaPath $Log
+    if (Test-Path $p) { $Log.meta = ConvertFrom-BigJson ([IO.File]::ReadAllText($p, $Utf8)) }
+}
+
+function Get-OrderLua($Meta) {
+    $o = 'seq={'
+    foreach ($w in @($Meta.seq)) {
+        if (-not $w) { continue }
+        $c = @($w.c)
+        $o += "{at=$(Num $w.at),len=$(Num $w.len),c={"
+        for ($i = 0; $i + 1 -lt $c.Count; $i += 2) { $o += "$(Num $c[$i]),$(Str $c[$i + 1])," }
+        $o += '}},'
     }
+    return $o + '}'
 }
 
 function Invoke-Batched($Logs, [int]$Size, [string]$Step) {
@@ -423,7 +446,10 @@ function Get-MineLua($l) {
     $o += '}'
     if ($l.key) { $o += ",key=$($l.key)" }
     if ($l.extra) { $o += ',' + (Get-ExtraLua $l.extra) }
-    if ($l.meta) { $o += ',meta=' + (Get-MetaLua @($l.meta)) }
+    if ($l.meta) {
+        $o += ',meta=' + (Get-MetaLua @($l.meta))
+        if ($null -ne $l.meta.seq) { $o += ',order={' + (Get-OrderLua $l.meta) + '}' }
+    }
     if ($l.similar) { $o += ",close=$(if ($l.close) { 1 } else { 0 }),sim=" + (Get-GroupLua $l.similar) }
     return $o + '}'
 }
@@ -523,7 +549,7 @@ function Update-Boss($Job, [int]$Round) {
             $metaSets[$tree] = $set
         }
         $need = @($newest) + @(foreach ($k in $metaSets.Keys) { $metaSets[$k] })
-        Add-Meta $need
+        Add-Meta $need (@($newest) + @(foreach ($k in $metaSets.Keys) { $metaSets[$k] | Select-Object -First 1 }))
     }
 
     $groups = [ordered]@{ ALL = $top; T10 = @($top | Select-Object -First 10); ANN = $ann; SCAR = $scar }
@@ -537,7 +563,12 @@ function Update-Boss($Job, [int]$Round) {
         $set = @($metaSets[$k] | Where-Object { $_.meta -and [double]$_.meta.sec -gt 0 } | ForEach-Object { $_.meta })
         if ($set.Count) { $v += "$k=$(Get-MetaLua $set)," }
     }
-    $lua = "{id=$($enc.id),name=$(Str $enc.name)$(if ($Job.key) { ",key=$($Job.key)" }),groups={$g},best={$b},meta={$v},mine={$m}}"
+    $w = ''
+    foreach ($k in $metaSets.Keys) {
+        $l = $metaSets[$k] | Select-Object -First 1
+        if ($l -and $l.meta -and $null -ne $l.meta.seq) { $w += "$k={name=$(Str $l.name),dps=$(Num $l.dps),$(Get-OrderLua $l.meta)}," }
+    }
+    $lua = "{id=$($enc.id),name=$(Str $enc.name)$(if ($Job.key) { ",key=$($Job.key)" }),groups={$g},best={$b},meta={$v},order={$w},mine={$m}}"
     [IO.File]::WriteAllText((Get-BossFile $enc.id $Job.level), $lua, $Utf8)
     Save-Data
     Write-Host '  Ready in the addon' -ForegroundColor Green

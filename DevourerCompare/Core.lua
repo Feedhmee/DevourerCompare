@@ -14,7 +14,7 @@ local HITS_AS_OTHER = { ["Reaper's Toll"] = true, ["Predator's Wake"] = true, ["
 local TABS = { { "tips", "What to fix" }, { "damage", "Damage" }, { "casts", "Casts" }, { "buffs", "Buffs" } }
 local MORE = { { "meta", "Void Meta" }, { "build", "Build" }, { "opener", "Opener" }, { "progress", "Progress" }, { "all", "All bosses" } }
 local ROW, WIDTH = 20, 660
-local state = { diff = 1, boss = 1, kill = 1, group = 1, tab = "tips" }
+local state = { diff = 1, boss = 1, kill = 1, group = 1, tab = "tips", meta = 1 }
 local frame, rows, Refresh = nil, {}, nil
 
 local function Short(n)
@@ -306,6 +306,49 @@ local function DealsDamage(name, mine, group)
     return dealt >= group.dps * 0.005 or HITS_AS_OTHER[name] or false
 end
 
+-- One Void Metamorphosis as text lines. Repeated casts are joined, like "Devour x3".
+local function OrderLines(window, mine, group)
+    local out, last = {}, nil
+    for i = 1, #window.c, 2 do
+        local t, name = window.c[i], window.c[i + 1]
+        if DealsDamage(name, mine, group) then
+            if last and last.name == name then
+                last.n = last.n + 1
+            else
+                last = { t = t, name = name, n = 1 }
+                out[#out + 1] = last
+            end
+        end
+    end
+    for i, x in ipairs(out) do
+        out[i] = string.format("|cff999999%4.1f|r  %s%s", x.t, x.name, x.n > 1 and " |cffffd100x" .. x.n .. "|r" or "")
+    end
+    return out
+end
+
+local function OrderPart(Line, boss, mine, group, tree)
+    local a, b = mine.order, boss.order and boss.order[tree and mine.tree or "ALL"]
+    if not a or not b or not group then
+        Line("|cffffd100Cast order|r")
+        Line("Not saved for this kill yet. Run the updater, then click Load new logs.")
+        return
+    end
+    local count = math.max(#a.seq, #b.seq)
+    if count == 0 then return end
+    local i = (state.meta - 1) % count + 1
+    Line("|cffffd100Cast order: you|r", string.format("|cffffd100%s (%s DPS)|r", b.name, Short(b.dps)))
+    Line(string.format("Metamorphosis %d of %d%s", i, count, count > 1 and "   |cffffd100click here for the next one|r" or ""))
+    if count > 1 then
+        Line.last.click = function() state.meta = i % count + 1; Refresh() end
+    end
+    local function Head(w) return w and string.format("|cff999999Started at %s, lasted %.0f s|r", Time(w.at), w.len) or "|cff999999Not entered this many times|r" end
+    local mineW, topW = a.seq[i], b.seq[i]
+    Line(Head(mineW), Head(topW))
+    local x = mineW and OrderLines(mineW, mine, group) or {}
+    local y = topW and OrderLines(topW, mine, group) or {}
+    for k = 1, math.max(#x, #y) do Line(x[k] or " ", y[k] or " ") end
+end
+
 local function MetaPage(Line, boss, mine)
     local you = mine.meta
     local tree = boss.meta and boss.meta[mine.tree]
@@ -329,8 +372,9 @@ local function MetaPage(Line, boss, mine)
     Line("Times entered", Count(you.n), Count(top.n)) -- depends on the fight length, so it has no color
     Row("Average length", you.len, top.len, Sec)
     Row("All casts per minute", you.cpm, top.cpm, Num1)
-    Line("|cffffd100Casts per minute inside it|r", "|cffffd100You|r", "|cffffd100Top|r", "|cffffd100Used by|r")
     local _, group = BestGroup(boss, mine)
+    OrderPart(Line, boss, mine, group, tree)
+    Line("|cffffd100Casts per minute inside it|r", "|cffffd100You|r", "|cffffd100Top|r", "|cffffd100Used by|r")
     local function value(n) return math.max(top.ab[n] and top.ab[n].c or 0, you.ab[n] and you.ab[n].c or 0) end
     for _, name in ipairs(SortedNames(top.ab, you.ab, value)) do
         if group and DealsDamage(name, mine, group) then
@@ -369,7 +413,10 @@ end
 
 local function BuildLines(mine, group, boss)
     local L = {}
-    local function Line(a, b, c, d) L[#L + 1] = { a, b, c, d } end
+    local Line = setmetatable({}, { __call = function(self, a, b, c, d)
+        self.last = { a, b, c, d }
+        L[#L + 1] = self.last
+    end })
     if state.tab == "meta" then MetaPage(Line, boss, mine) return L end
     if state.tab == "build" then BuildPage(Line, boss, mine, group) return L end
     if state.tab == "opener" then OpenerPage(Line, boss, mine) return L end
@@ -414,7 +461,6 @@ local function GetRow(i)
     end
     r.bg = r:CreateTexture(nil, "BACKGROUND")
     r.bg:SetAllPoints()
-    r.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.05 or 0)
     rows[i] = r
     return r
 end
@@ -423,6 +469,10 @@ local function ShowLines(lines)
     local y = 0
     for i, line in ipairs(lines) do
         local r = GetRow(i)
+        -- Rows with a click action look like a button.
+        if line.click then r.bg:SetColorTexture(0.36, 0.22, 0.58, 1) else r.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.05 or 0) end
+        r:EnableMouse(line.click ~= nil)
+        r:SetScript("OnMouseUp", line.click)
         r[1]:SetWidth(line[2] and 315 or WIDTH - 12)
         for c = 1, 4 do r[c]:SetText(line[c] or "") end
         local h = math.max(ROW, r[1]:GetStringHeight() + 8)
@@ -478,7 +528,7 @@ end
 -- Compare with your own hero tree when enough top players use it.
 local function PickGroup()
     local _, boss, mine = Current()
-    state.group = 1
+    state.group, state.meta = 1, 1
     if boss then state.bossId = boss.id end
     if not mine then return end
     state.group = BestGroup(boss, mine)
